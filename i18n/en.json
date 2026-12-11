@@ -39,5 +39,7 @@
   "story.count": {
     "one": "FROM %1 EPISODE",
     "other": "FROM %1 EPISODES"
-  }
+  },
+  "button.sample": "Watch a sample",
+  "tooltip.sample": "A recap of a Graveyard Shift session, to see what yours will look like (Enter)"
 }

@@ -164,7 +164,7 @@ PanelWindow {
           anchors.right: parent.right
           anchors.baseline: kicker.baseline
           textFormat: Text.PlainText
-          text: win.payload ? R.away(win.payload.away).toUpperCase() : ""
+          text: !win.payload ? "" : (win.payload.sample ? "A SAMPLE EPISODE" : R.away(win.payload.away).toUpperCase())
           color: win.inkFaint
           font.family: win.sans
           font.pixelSize: Math.round(13 * win.u)

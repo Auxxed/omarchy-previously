@@ -69,6 +69,18 @@ test("story audio is allowed, other wav files are not", () => {
   assert.strictEqual(R.cleanEpisode(episode({ audioPath: G + "mystory.wav" }), ROOT).audioPath, "")
 })
 
+test("the sample plays from the plugin folder, with its Opus narration", () => {
+  const S = "/home/u/.config/omarchy/plugins/auxxed.previously/sample/"
+  const p = R.cleanPayload({ game: { slug: "sample-000000", name: "Graveyard Shift" }, sample: true, episodes: 3,
+    episode: episode({ slug: "sample-000000", frames: [{ path: S + "60.jpg", at: 60 }], heroPath: S + "60.jpg", audioPath: S + "voice.ogg" }) }, S)
+  assert.strictEqual(p.sample, true)
+  assert.strictEqual(p.episode.audioPath, S + "voice.ogg")
+  assert.strictEqual(p.episode.frames.length, 1)
+  // The journal's root doesn't let sample paths through, nor the other way round.
+  assert.strictEqual(R.cleanPayload({ game: { slug: "sample-000000" }, episode: episode({ slug: "sample-000000", heroPath: S + "60.jpg" }) }, ROOT).episode.heroPath, "")
+  assert.strictEqual(R.cleanEpisode(episode({ audioPath: G + "voice.mp3" }), ROOT).audioPath, "")
+})
+
 test("cleanPayload plays written episodes only", () => {
   const p = R.cleanPayload({ game: { slug: "hades-ab12cd", name: "Hades" }, episode: episode(), monitor: "DP-3", away: 7200, episodes: 4 }, ROOT)
   assert.strictEqual(p.game.name, "Hades")

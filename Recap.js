@@ -184,7 +184,7 @@ function cleanEpisode(e, root) {
     tone: TONES.indexOf(e.tone) >= 0 ? e.tone : "",
     frames: cleanFrames(e.frames, root),
     heroPath: pathOk(e.heroPath, root) ? String(e.heroPath) : "",
-    audioPath: pathOk(e.audioPath, root) && /\/(voice|story)\.wav$/.test(String(e.audioPath)) ? String(e.audioPath) : "",
+    audioPath: pathOk(e.audioPath, root) && /\/(voice|story)\.(wav|ogg)$/.test(String(e.audioPath)) ? String(e.audioPath) : "",
     audioMs: Math.round(num(e.audioSeconds, 0, 600, 0) * 1000)
   }
 }
@@ -213,7 +213,8 @@ function cleanPayload(p, root) {
     monitor: plain(p.monitor, 40),
     away: num(p.away, 0, 1e10, 0),
     episodes: Math.round(num(p.episodes, 0, 100000, 0)),
-    season: p.season === true
+    season: p.season === true,
+    sample: p.sample === true
   }
 }
 

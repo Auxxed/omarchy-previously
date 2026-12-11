@@ -17,6 +17,7 @@
     previously.py list                       every game, with its latest episode
     previously.py game SLUG                  one game and all its episodes, newest first
     previously.py premiere [SLUG] [ID|story] what the overlay plays (the last game played without SLUG)
+    previously.py premiere sample            the sample episode that ships with the plugin
     previously.py rewrite SLUG ID [--tone T] ask Claude for that episode again
     previously.py narrate SLUG ID            render its narration again
     previously.py forget SLUG [ID]           drop one episode, or the whole game
@@ -836,6 +837,44 @@ def write_story(ctx, store, settings, slug):
     return story
 
 
+SAMPLE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample")
+
+
+def sample_payload():
+    """The sample episode shipped with the plugin (Graveyard Shift), so the
+    overlay can be seen before the first real episode exists."""
+    data = read_json(os.path.join(SAMPLE_DIR, "episode.json"))
+    if not isinstance(data, dict) or not isinstance(data.get("episode"), dict):
+        return None
+    e = data["episode"]
+    frames = []
+    for f in e.get("frames") or []:
+        if isinstance(f, dict) and FRAME_RE.fullmatch(str(f.get("file"))):
+            path = os.path.join(SAMPLE_DIR, f["file"])
+            if os.path.isfile(path):
+                frames.append({"file": f["file"], "at": int(num(f.get("at"), 0, 1e7, 0)), "path": path})
+    if not frames:
+        return None
+    audio = os.path.join(SAMPLE_DIR, "voice.ogg")
+    hero = os.path.join(SAMPLE_DIR, str(e.get("hero") or ""))
+    now = int(time.time())
+    ep = {
+        "id": str(now), "slug": "sample-000000", "number": int(num(e.get("number"), 1, 999, 1)),
+        "start": now - int(num(data.get("away"), 0, 1e8, 0)) - int(num(e.get("played"), 0, 1e6, 0)),
+        "end": now - int(num(data.get("away"), 0, 1e8, 0)), "played": int(num(e.get("played"), 0, 1e6, 0)),
+        "status": "done", "kind": e.get("kind") if e.get("kind") in KINDS else "story",
+        "title": clean(e.get("title"), 80), "recap": clean(e.get("recap"), 900),
+        "stoppedAt": clean(e.get("stoppedAt"), 300), "nextUp": clean(e.get("nextUp"), 300),
+        "spoken": clean(e.get("spoken"), 700), "tags": [clean(t, 40) for t in e.get("tags") or [] if isinstance(t, str)][:4],
+        "frames": frames, "heroPath": hero if os.path.isfile(hero) and FRAME_RE.fullmatch(os.path.basename(hero)) else frames[-1]["path"],
+        "audioPath": audio if os.path.isfile(audio) else "",
+        "audioSeconds": num(data.get("audioSeconds"), 0, 600, 0) if os.path.isfile(audio) else 0,
+    }
+    return {"game": {"slug": "sample-000000", "name": clean(data.get("game"), 80) or "Sample", "art": ""},
+            "episode": ep, "monitor": "", "away": int(num(data.get("away"), 0, 1e8, 0)),
+            "episodes": int(num(data.get("episodes"), 1, 999, 1)), "sample": True}
+
+
 def story_payload(store, slug, monitor=""):
     """The story so far, played like an episode: one frame from each."""
     game = store.game(slug)
@@ -1477,6 +1516,9 @@ def main(argv, ctx=None, out=None):
             g = store.game(pos[0])
             eps = store.episodes(pos[0])
             result = {"ok": True, "game": g, "episodes": [episode_view(store, pos[0], e) for e in reversed(eps)]}
+        elif cmd == "premiere" and pos == ["sample"]:
+            payload = sample_payload()
+            result = {"ok": True, "payload": payload} if payload else {"ok": False, "error": "the sample is missing"}
         elif cmd == "premiere" and pos and pos[-1] == "story" and len(pos) <= 2:
             slug = pos[0] if len(pos) == 2 else None
             if slug is None:

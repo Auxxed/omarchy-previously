@@ -29,6 +29,9 @@ the whole story of a game when you return after weeks away.
 - **Match reports.** Competitive and multiplayer sessions get a short match
   report instead of a story. Sandbox sessions get a plain summary.
 - **Tones**: dark (the default), deadpan, hype, cozy, plain.
+- **A sample episode** (from Graveyard Shift) ships with the plugin: *Watch a
+  sample* in the empty journal, or `omarchy-shell previously sample`, shows
+  what a recap looks like before your first one exists.
 
 ## How it knows you're playing
 
@@ -106,6 +109,7 @@ Open the bar's settings for the widget:
 
 ```bash
 omarchy-shell previously show            # replay the last episode
+omarchy-shell previously sample          # the sample episode
 omarchy-shell previously story ""        # the story so far of the last game
 omarchy-shell previously skip            # stop the overlay
 omarchy-shell previously pause           # stop recording this session

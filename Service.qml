@@ -24,6 +24,8 @@ Item {
   readonly property string pluginId: "auxxed.previously"
   readonly property string home: Quickshell.env("HOME") || ""
   readonly property string dataRoot: home + "/.local/share/auxxed.previously/"
+  // The sample episode that ships with the plugin.
+  readonly property string sampleRoot: decodeURIComponent(String(Qt.resolvedUrl("sample/")).replace(/^file:\/\//, ""))
 
   readonly property string bridgePath: {
     var url = String(Qt.resolvedUrl("bridge/previously.py"))
@@ -317,6 +319,13 @@ Item {
   Process { id: player }
 
   // Show the last episode of a game (or the last game played).
+  function playSample(fromPanel) {
+    run(["premiere", "sample"], function(msg) {
+      var p = msg && msg.ok ? R.cleanPayload(msg.payload, root.sampleRoot) : null
+      if (p) root.premiere(p, fromPanel)
+    })
+  }
+
   function showLatest(slug, story) {
     var args = ["premiere"]
     if (slug) args.push(slug)
@@ -347,6 +356,8 @@ Item {
     function showGame(slug: string): void { root.showLatest(R.SLUG_RE.test(slug) ? slug : "", false) }
     // The story so far of a game (the last one with a story when empty).
     function story(slug: string): void { root.showLatest(R.SLUG_RE.test(slug) ? slug : "", true) }
+    // The sample episode, to see what a recap looks like.
+    function sample(): void { root.playSample(false) }
     function skip(): void { if (overlayLoader.item) overlayLoader.item.dismiss() }
     function pause(): string { root.setPaused(true); return "paused" }
     function resume(): string { root.setPaused(false); return "rolling" }

@@ -171,6 +171,12 @@ Panel {
     confirmForget = ""
   }
 
+  function playSample() {
+    if (!service) return
+    root.close()
+    service.playSample(true)
+  }
+
   function playEpisode() {
     if (!service) return
     if (storyView) {
@@ -314,7 +320,7 @@ Panel {
         if (dy !== 0) root.selectGame(root.gameIndex + dy)
         else if (dx !== 0) root.selectEpisode(root.epIndex + (dx > 0 ? 1 : -1))
       }
-      onActivateRequested: root.playEpisode()
+      onActivateRequested: root.games.length === 0 && root.loaded ? root.playSample() : root.playEpisode()
       onCloseRequested: root.close()
       onDeleteRequested: root.forget()
       onTabRequested: function(direction) { root.switchPanel(direction) }
@@ -416,6 +422,13 @@ Panel {
               text: strings.t("empty.body")
               color: root.dim
               wrapMode: Text.WordWrap
+            }
+            Button {
+              iconText: R.GLYPH.play
+              text: strings.t("button.sample")
+              tooltipText: strings.t("tooltip.sample")
+              enabled: !!root.service
+              onClicked: root.playSample()
             }
           }
 

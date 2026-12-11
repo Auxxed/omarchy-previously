@@ -1,0 +1,46 @@
+{
+  "game": "Graveyard Shift",
+  "away": 176400,
+  "episodes": 3,
+  "episode": {
+    "number": 3,
+    "played": 2490,
+    "kind": "story",
+    "title": "The Foreman Blows His Whistle",
+    "recap": "You wandered the cannery's flooded and fungus-lit corridors again, past the Brine Cellar, where a notice promised High Tide kills in the water would pay double. Elsewhere, a clutch of undead workers stood with their arms raised beside a shelf, and a wall scrawl read IT KNOWS YOUR NAME. In the Drain Tunnel, Foreman Pruitt rose from a hole in the floor with a glowing, armoured frame, and the Shift Whistle sounded: they run, you do not. Your Dockhand .45 never dropped below eight rounds.",
+    "stoppedAt": "You stood in the Drain Tunnel facing Foreman Pruitt, whose health bar was still full, his apron now streaked with red, with the Power Restored banner back on screen.",
+    "nextUp": "Bring down Foreman Pruitt in the Drain Tunnel.",
+    "spoken": "Previously, on Graveyard Shift... The cannery's corridors gave up another warning, scrawled on a wall: it knows your name. Then, in the Drain Tunnel, the Shift Whistle sounded. Foreman Pruitt climbed from the floor, glowing and armoured, and the voice on the speakers said the machines would keep you working. His health bar had not moved.",
+    "tags": [
+      "Foreman Pruitt",
+      "Drain Tunnel",
+      "Brine Cellar",
+      "Dispatch"
+    ],
+    "frames": [
+      {
+        "at": 60,
+        "file": "60.jpg"
+      },
+      {
+        "at": 510,
+        "file": "510.jpg"
+      },
+      {
+        "at": 990,
+        "file": "990.jpg"
+      },
+      {
+        "at": 1890,
+        "file": "1890.jpg"
+      },
+      {
+        "at": 2370,
+        "file": "2370.jpg"
+      }
+    ],
+    "hero": "1890.jpg"
+  },
+  "audio": "voice.ogg",
+  "audioSeconds": 22.5
+}

@@ -646,6 +646,22 @@ class Commands(Base):
         open(os.path.join(vdir, "en_GB-alan-low.onnx"), "w").close()
         self.assertEqual(self.ctx.voice_path("en_US-ryan-high"), os.path.join(vdir, "en_GB-alan-low.onnx"))
 
+    def test_sample_plays_from_the_plugin_folder(self):
+        rc, p = self.cmd("premiere", "sample")
+        self.assertEqual(rc, 0)
+        p = p["payload"]
+        self.assertTrue(p["sample"])
+        self.assertEqual(p["game"]["name"], "Graveyard Shift")
+        root = P.SAMPLE_DIR + os.sep
+        self.assertGreaterEqual(len(p["episode"]["frames"]), 3)
+        for f in p["episode"]["frames"]:
+            self.assertTrue(f["path"].startswith(root) and os.path.isfile(f["path"]))
+        self.assertTrue(p["episode"]["heroPath"].startswith(root))
+        self.assertTrue(p["episode"]["audioPath"].endswith("/voice.ogg"))
+        self.assertGreater(p["episode"]["audioSeconds"], 10)
+        self.assertTrue(p["episode"]["spoken"].startswith("Previously, on Graveyard Shift"))
+        self.assertFalse(os.path.exists(self.ctx.data_dir))   # nothing written to the journal
+
     def test_status(self):
         rc, st = self.cmd("status")
         self.assertTrue(st["ok"])
