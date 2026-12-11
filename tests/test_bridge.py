@@ -1,0 +1,675 @@
+#!/usr/bin/python3 -I
+"""Previously On bridge tests: a fake desk (Hyprland, grim, magick, Claude,
+Piper), a fake clock, real files in a temp dir. Run: python3 -I tests/test_bridge.py"""
+
+import io
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+import wave
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bridge"))
+import previously as P  # noqa: E402
+
+
+class Proc:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def tiny_wav(path, seconds=1.0, rate=22050):
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(struct.pack("<%dh" % int(seconds * rate), *([1000, -1000] * int(seconds * rate / 2))))
+
+
+class FakeCtx(P.Ctx):
+    """A desk: one game window, grim that writes a file, magick signatures
+    that the test chooses, and a Claude that answers what the test says."""
+
+    def __init__(self, root):
+        env = {"XDG_DATA_HOME": os.path.join(root, "data"), "XDG_STATE_HOME": os.path.join(root, "state"),
+               "PATH": "/usr/bin"}
+        super().__init__(env)
+        self.root = root
+        self.t = 1_800_000_000.0
+        self.win = {"address": "0xabc", "pid": 4242, "class": "steam_app_42", "at": [0, 0], "size": [1920, 1080],
+                    "monitor": 0, "hidden": False}
+        self.monitors = [{"id": 0, "name": "DP-3", "scale": 1.25}]
+        self.is_locked = False
+        self.sigs = []          # next magick signatures (bytes of 144), None = no magick
+        self.calls = []
+        self.claude_out = None  # dict for structured_output, or Exception
+        self.claude_inputs = []
+        self.grim_ok = True
+        self.gamemode_bridge = os.path.join(root, "no-gamemode.py")
+        self.gamemode_manifest = os.path.join(root, "gm-manifest.json")
+        self.shell_json = os.path.join(root, "shell.json")
+        self.switchboard_data = os.path.join(root, "switchboard")
+        os.makedirs(os.path.join(self.switchboard_data, "voices"))
+        os.makedirs(os.path.join(self.switchboard_data, "piper/bin"))
+        open(os.path.join(self.switchboard_data, "voices/en_US-ryan-high.onnx"), "w").close()
+        piper = os.path.join(self.switchboard_data, "piper/bin/piper")
+        open(piper, "w").close()
+        os.chmod(piper, 0o755)
+        claude = os.path.join(root, "claude")
+        open(claude, "w").close()
+        os.chmod(claude, 0o755)
+        self.claude_path = claude
+        self.piper_ok = True
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def which(self, name):
+        if name == "magick":
+            return "/usr/bin/magick" if self.sigs is not None else None
+        return "/usr/bin/" + name
+
+    def locked(self):
+        return self.is_locked
+
+    def hypr_json(self, what):
+        if what == "activewindow":
+            return dict(self.win) if self.win else {}
+        if what == "monitors":
+            return self.monitors
+        return None
+
+    def find_claude(self):
+        return self.claude_path
+
+    def run(self, argv, timeout=10, input=None, cwd=None, env=None, binary=False):
+        self.calls.append(list(argv))
+        exe = os.path.basename(argv[3]) if argv[:1] == ["nice"] and len(argv) > 3 else os.path.basename(argv[0])
+        if exe == "grim":
+            if not self.grim_ok:
+                return Proc(1)
+            with open(argv[-1], "wb") as f:
+                f.write(b"\xff\xd8fakejpeg" + str(self.t).encode())
+            return Proc(0)
+        if exe == "magick":
+            if self.sigs:
+                sig = self.sigs.pop(0)
+            else:
+                # A different picture each time, never dark.
+                self.shots = getattr(self, "shots", 0) + 1
+                sig = bytes([40 + (self.shots * 50) % 160]) * 144
+            return Proc(0, sig)
+        if exe == "piper":
+            if not self.piper_ok:
+                return Proc(1)
+            out = argv[argv.index("-f") + 1]
+            tiny_wav(out, 2.0)
+            return Proc(0)
+        if argv[0] == self.claude_path:
+            self.claude_inputs.append(input)
+            if isinstance(self.claude_out, Exception):
+                return None
+            lines = [json.dumps({"type": "system"})]
+            if isinstance(self.claude_out, dict) and self.claude_out.get("__error__"):
+                lines.append(json.dumps({"type": "result", "is_error": True, "result": self.claude_out["__error__"]}))
+            else:
+                lines.append(json.dumps({"type": "result", "is_error": False, "result": json.dumps(self.claude_out),
+                                         "structured_output": self.claude_out}))
+            return Proc(0, "\n".join(lines))
+        return Proc(127)
+
+
+GAME = {"key": "steam:42", "name": "Phantom Blade", "appid": "42", "class": "steam_app_42", "pid": 4242,
+        "fullscreen": True, "art": ""}
+
+
+def snap(game=GAME, focused=True):
+    if game is None:
+        return {"type": "focus", "available": True, "focused": None, "fullscreen": None, "games": []}
+    return {"type": "focus", "available": True, "focused": game if focused else None,
+            "fullscreen": game if game.get("fullscreen") else None, "games": [game["name"]]}
+
+
+def answer(**over):
+    out = {"title": "The Long Night", "recap": "You walked into the dark.", "stoppedAt": "At the gate.",
+           "nextUp": "Open the gate.", "spoken": "Previously, on Phantom Blade... you walked into the dark.",
+           "kind": "story", "heroFrame": 2, "keyFrames": [1, 2, 3], "tags": ["The Gate"]}
+    out.update(over)
+    return out
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="previously-test-")
+        self.ctx = FakeCtx(self.tmp)
+        self.out = io.StringIO()
+        # Frames on the dot: no jitter, so counts are exact.
+        self.uniform = P.random.uniform
+        P.random.uniform = lambda a, b: 0.0
+
+    def tearDown(self):
+        P.random.uniform = self.uniform
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def daemon(self, **settings):
+        return P.Daemon(self.ctx, settings, out=self.out, worker=False)
+
+    def events(self, kind=None):
+        out = [json.loads(l) for l in self.out.getvalue().splitlines() if l.strip()]
+        return [e for e in out if kind is None or e.get("type") == kind]
+
+    def play(self, d, minutes, step=30):
+        end = self.ctx.t + minutes * 60
+        while self.ctx.t < end:
+            self.ctx.t += step
+            d.tick(self.ctx.t)
+
+    def session_of(self, d, minutes=10, **kw):
+        d.handle(snap(**kw), self.ctx.t)
+        self.play(d, minutes)
+        d.handle(snap(None), self.ctx.t)
+        self.ctx.t += P.GRACE + 1
+        d.tick(self.ctx.t)
+        slug = P.slug_for(GAME["key"])
+        return slug, d.store.episodes(slug)
+
+
+# ------------------------------------------------------------------ pure
+
+class Pure(unittest.TestCase):
+    def test_settings_clamped_and_checked(self):
+        s = P.clean_settings({"interval": 5, "minMinutes": 9999, "gapHours": -3, "model": "gpt", "tone": "evil",
+                              "voiceName": "../../etc/x", "writer": "rm -rf", "record": "yes", "skip": "a\x00b"})
+        self.assertEqual(s["interval"], 20)
+        self.assertEqual(s["minMinutes"], 240)
+        self.assertEqual(s["gapHours"], 0)
+        self.assertEqual(s["model"], "sonnet")
+        self.assertEqual(s["tone"], "dark")
+        self.assertEqual(s["voiceName"], "en_US-ryan-high")
+        self.assertEqual(s["writer"], "claude")
+        self.assertIs(s["record"], True)
+        self.assertNotIn("\x00", s["skip"])
+        self.assertEqual(P.clean_settings(None), P.clean_settings({}))
+        self.assertEqual(P.clean_settings({"interval": float("nan")})["interval"], 60)
+
+    def test_slug_is_safe_and_stable(self):
+        for key in ["steam:42", "name:../../etc/passwd", "name:Café ☕ / game", "", "name:" + "x" * 500]:
+            s = P.slug_for(key)
+            self.assertRegex(s, P.SLUG_RE)
+            self.assertEqual(s, P.slug_for(key))
+        self.assertNotEqual(P.slug_for("name:a b"), P.slug_for("name:a-b"))
+
+    def test_clean_strips_controls_and_direction_marks(self):
+        self.assertEqual(P.clean("a‮b\x1bc\nd", 50), "a b c d")
+        self.assertEqual(P.clean("x" * 500, 10), "x" * 10)
+        self.assertEqual(P.clean(None), "")
+
+    def test_choose_frames_keeps_the_end_and_spreads_the_rest(self):
+        frames = [{"file": "%d.jpg" % i, "at": i * 60} for i in range(1, 41)]
+        got = P.choose_frames(frames, 10)
+        self.assertEqual(len(got), 10)
+        self.assertEqual(got[-3:], frames[-3:])
+        self.assertEqual(got[0], frames[0])
+        ats = [f["at"] for f in got]
+        self.assertEqual(ats, sorted(ats))
+        self.assertEqual(P.choose_frames(frames[:5], 10), frames[:5])
+
+    def test_thin_keeps_limit_start_and_dense_end(self):
+        frames = [{"file": "%d.jpg" % i, "at": i * 60} for i in range(200)]
+        kept, dropped = P.thin(frames, 120)
+        self.assertEqual(len(kept), 120)
+        self.assertEqual(len(dropped), 80)
+        self.assertEqual(kept[0], frames[0])
+        self.assertEqual(kept[-40:], frames[-40:])
+        self.assertEqual([f["at"] for f in kept], sorted(f["at"] for f in kept))
+
+    def test_clean_episode_rejects_bad_shapes(self):
+        self.assertIsNone(P.clean_episode({"id": "../x", "start": 1, "end": 2}))
+        self.assertIsNone(P.clean_episode({"id": "1800000000", "start": "x", "end": 2}))
+        ep = P.clean_episode({"id": "1800000000", "start": 5, "end": 1, "frames": [
+            {"file": "../../x.jpg", "at": 1}, {"file": "12.jpg", "at": "nope"}, {"file": "60.jpg", "at": 60}],
+            "hero": "../../x.jpg", "status": "evil", "kind": "weird", "audio": "../x.wav",
+            "title": "<b>T</b>‮", "tags": ["a", 3, "<img src=x>"]})
+        self.assertEqual(ep["end"], ep["start"])
+        self.assertEqual(ep["frames"], [{"file": "60.jpg", "at": 60}])
+        self.assertNotIn("hero", ep)
+        self.assertNotIn("kind", ep)
+        self.assertNotIn("audio", ep)
+        self.assertEqual(ep["status"], "writing")
+        self.assertEqual(ep["title"], "<b>T</b>")   # plain text: QML shows it as text
+        self.assertEqual(ep["tags"], ["a", "<img src=x>"])
+
+    def test_apply_written_maps_frames(self):
+        frames = [{"file": "%d.jpg" % (i * 60), "at": i * 60} for i in range(1, 21)]
+        ep = {"number": 3, "frames": list(frames)}
+        sent = P.choose_frames(frames)
+        P.apply_written(ep, answer(heroFrame=99, keyFrames=[0, 2, 2, "x", 5, 11]), sent)
+        files = [f["file"] for f in ep["frames"]]
+        self.assertIn(sent[-1]["file"], files)            # where you stopped, always
+        self.assertEqual(ep["hero"], sent[4]["file"])      # bad hero: the last good key frame
+        self.assertEqual(len(files), len(set(files)))
+        self.assertLessEqual(len(files), P.KEEP)
+        self.assertEqual(files, sorted(files, key=lambda f: int(f[:-4])))
+
+    def test_apply_written_caps_kept_frames(self):
+        frames = [{"file": "%d.jpg" % (i * 60), "at": i * 60} for i in range(1, 11)]
+        ep = {"number": 1, "frames": list(frames)}
+        P.apply_written(ep, answer(heroFrame=5, keyFrames=list(range(1, 11))), frames)
+        self.assertLessEqual(len(ep["frames"]), P.KEEP)
+        self.assertIn("300.jpg", [f["file"] for f in ep["frames"]])
+        self.assertIn("600.jpg", [f["file"] for f in ep["frames"]])
+
+    def test_skip_list(self):
+        s = P.clean_settings({"skip": "Call of Duty, cod"})
+        self.assertTrue(P.skipped(s, "Call of Duty Modern Warfare 4"))
+        self.assertFalse(P.skipped(s, "Codename X"))    # 3 letters only match whole names
+        self.assertTrue(P.skipped(s, "COD"))
+
+    def test_sentences_of_prompts(self):
+        sp = P.system_prompt("Hellraiser", "dark")
+        self.assertIn("Previously, on Hellraiser...", sp)
+        self.assertIn("Never invent", sp)
+        ep = {"start": 1_800_000_000, "number": 2, "played": 3000}
+        prev = [{"start": 1_799_900_000, "number": 1, "title": "One", "recap": "R.", "stoppedAt": "S.", "nextUp": ""}]
+        text = P.episode_prompt("G", ep, prev, [])
+        self.assertIn("Episode 2", text)
+        self.assertIn('"One"', text)
+        self.assertIn("50 min", text)
+
+
+# --------------------------------------------------------------- sessions
+
+class Sessions(Base):
+    def test_frames_only_while_focused_and_on_schedule(self):
+        d = self.daemon(interval=60)
+        d.handle(snap(), self.ctx.t)
+        self.ctx.t += P.FIRST_FRAME - 5
+        d.tick(self.ctx.t)
+        self.assertEqual(len(d.session["frames"]), 0)
+        self.ctx.t += 10
+        d.tick(self.ctx.t)
+        self.assertEqual(len(d.session["frames"]), 1)
+        # Alt-tabbed away: nothing kept.
+        d.handle(snap(focused=False), self.ctx.t)
+        self.play(d, 5)
+        self.assertEqual(len(d.session["frames"]), 1)
+        self.assertIsNone(d.gone_since)
+        d.handle(snap(), self.ctx.t)
+        self.play(d, 5)
+        self.assertEqual(len(d.session["frames"]), 6)
+
+    def test_no_frames_when_locked_or_another_window(self):
+        d = self.daemon()
+        d.handle(snap(), self.ctx.t)
+        self.ctx.is_locked = True
+        self.play(d, 5)
+        self.assertEqual(len(d.session["frames"]), 0)
+        self.ctx.is_locked = False
+        self.ctx.win = dict(self.ctx.win, pid=1, **{"class": "firefox"})
+        self.play(d, 5)
+        self.assertEqual(len(d.session["frames"]), 0)
+        self.assertEqual(d.last_why, "not-focused")
+
+    def test_dark_and_repeated_frames_are_dropped(self):
+        d = self.daemon(interval=60)
+        d.handle(snap(), self.ctx.t)
+        self.ctx.sigs = [bytes([2]) * 144, bytes([100]) * 144, bytes([101]) * 144, bytes([180]) * 144]
+        whys, kept = [], []
+        for _ in range(4):
+            self.ctx.t += 60
+            frame, why = P.capture(self.ctx, d.store, d.session, self.ctx.t)
+            whys.append(why)
+            if frame:
+                kept.append(frame)
+        self.assertEqual(whys, ["dark", "kept", "same", "kept"])
+        folder = d.store.episode_dir(d.session["slug"], d.session["id"])
+        self.assertEqual(sorted(os.listdir(folder)), sorted(f["file"] for f in kept))
+
+    def test_short_session_leaves_nothing(self):
+        d = self.daemon(minMinutes=8)
+        slug, eps = self.session_of(d, minutes=4)
+        self.assertEqual(eps, [])
+        self.assertFalse(os.path.isdir(os.path.join(d.store.game_dir(slug), str(int(1_800_000_000)))))
+
+    def test_session_becomes_an_episode_after_grace(self):
+        d = self.daemon(minMinutes=8)
+        d.handle(snap(), self.ctx.t)
+        self.play(d, 12)
+        d.handle(snap(None), self.ctx.t)
+        self.ctx.t += P.GRACE - 5
+        d.tick(self.ctx.t)
+        self.assertIsNotNone(d.session)     # still in grace: a restart joins back
+        d.handle(snap(), self.ctx.t)
+        self.assertIsNone(d.gone_since)
+        self.play(d, 2)
+        d.handle(snap(None), self.ctx.t)
+        self.ctx.t += P.GRACE + 1
+        d.tick(self.ctx.t)
+        slug = P.slug_for(GAME["key"])
+        eps = d.store.episodes(slug)
+        self.assertEqual(len(eps), 1)
+        self.assertEqual(eps[0]["status"], "writing")
+        self.assertGreater(eps[0]["played"], 13 * 60)
+        self.assertEqual(eps[0]["number"], 1)
+        self.assertEqual(list(d.writing), [(slug, eps[0]["id"])])
+        self.assertFalse(os.path.exists(d.session_path()))
+
+    def test_writer_off_keeps_frames_only(self):
+        d = self.daemon(writer="off")
+        slug, eps = self.session_of(d, minutes=10)
+        self.assertEqual(eps[0]["status"], "local")
+        self.assertEqual(d.writing, set())
+        self.assertEqual(self.ctx.claude_inputs, [])
+        self.assertTrue(eps[0]["hero"])
+
+    def test_skip_list_keeps_nothing(self):
+        d = self.daemon(skip="phantom")
+        d.handle(snap(), self.ctx.t)
+        self.assertTrue(d.session["skipped"])
+        self.play(d, 10)
+        self.assertEqual(d.session["frames"], [])
+
+    def test_pause_flag_stops_frames_for_this_session_only(self):
+        d = self.daemon()
+        d.handle(snap(), self.ctx.t)
+        P.main(["pause"], ctx=self.ctx, out=io.StringIO())
+        self.play(d, 5)
+        self.assertTrue(d.session["paused"])
+        self.assertEqual(d.session["frames"], [])
+        P.main(["resume"], ctx=self.ctx, out=io.StringIO())
+        self.play(d, 3)
+        self.assertGreater(len(d.session["frames"]), 0)
+        P.main(["pause"], ctx=self.ctx, out=io.StringIO())
+        d.handle(snap(None), self.ctx.t)
+        self.ctx.t += P.GRACE + 1
+        d.tick(self.ctx.t)
+        self.assertFalse(os.path.exists(os.path.join(self.ctx.state_dir, "pause")))
+
+    def test_another_game_takes_over(self):
+        d = self.daemon()
+        d.handle(snap(), self.ctx.t)
+        self.play(d, 10)
+        other = dict(GAME, key="name:other", name="Other", appid="", pid=7)
+        d.handle(snap(other), self.ctx.t)
+        self.assertEqual(d.session["name"], "Other")
+        self.assertEqual(len(d.store.episodes(P.slug_for(GAME["key"]))), 1)
+
+    def test_frames_thin_in_long_sessions(self):
+        d = self.daemon(interval=20)
+        d.handle(snap(), self.ctx.t)
+        self.ctx.sigs = None   # no magick: every frame kept
+        self.play(d, 60, step=20)
+        self.assertLessEqual(len(d.session["frames"]), P.MAX_FRAMES)
+        folder = d.store.episode_dir(d.session["slug"], d.session["id"])
+        self.assertEqual(len(os.listdir(folder)), len(d.session["frames"]))
+
+    def test_shell_restart_continues_the_session(self):
+        d = self.daemon()
+        d.handle(snap(), self.ctx.t)
+        self.play(d, 6)
+        frames = len(d.session["frames"])
+        # The shell restarts: a new daemon picks the session up.
+        d2 = self.daemon()
+        d2.recover(self.ctx.t)
+        self.assertEqual(len(d2.session["frames"]), frames)
+        d2.handle(snap(), self.ctx.t + 5)
+        self.assertIsNone(d2.gone_since)
+        self.play(d2, 6)
+        self.assertGreater(len(d2.session["frames"]), frames)
+
+    def test_session_left_by_a_crash_is_closed(self):
+        d = self.daemon()
+        d.handle(snap(), self.ctx.t)
+        self.play(d, 12)
+        seen = d.session["seen"]
+        self.ctx.t += 3600         # the shell was down for an hour
+        d2 = self.daemon()
+        d2.recover(self.ctx.t)
+        d2.handle(snap(None), self.ctx.t)
+        d2.tick(self.ctx.t)
+        eps = d2.store.episodes(P.slug_for(GAME["key"]))
+        self.assertEqual(len(eps), 1)
+        self.assertLessEqual(seen - eps[0]["end"], P.SEEN_SAVE)
+        self.assertGreater(eps[0]["played"], 11 * 60)
+
+
+# ------------------------------------------------------------- premieres
+
+class Premieres(Base):
+    def write(self, d, slug, ep):
+        self.ctx.claude_out = answer()
+        return P.write_episode(self.ctx, d.store, d.settings, slug, ep["id"])
+
+    def test_premiere_after_a_gap_only(self):
+        d = self.daemon(gapHours=3)
+        slug, eps = self.session_of(d, minutes=10)
+        self.write(d, slug, eps[0])
+        self.ctx.t += 3600
+        d.handle(snap(), self.ctx.t)
+        self.assertEqual(self.events("premiere"), [])
+        self.play(d, 1)
+        d.handle(snap(None), self.ctx.t)
+        self.ctx.t += P.GRACE + 1
+        d.tick(self.ctx.t)
+        self.ctx.t += 4 * 3600
+        d.handle(snap(), self.ctx.t)
+        prem = self.events("premiere")
+        self.assertEqual(len(prem), 1)
+        p = prem[0]["payload"]
+        self.assertEqual(p["game"]["name"], "Phantom Blade")
+        self.assertEqual(p["episode"]["title"], "The Long Night")
+        self.assertEqual(p["monitor"], "DP-3")
+        self.assertGreater(p["away"], 4 * 3600 - 1)
+        self.assertTrue(p["episode"]["heroPath"].startswith(self.ctx.data_dir))
+        self.assertTrue(p["episode"]["audioPath"].endswith("voice.wav"))
+        self.assertGreater(p["episode"]["audioSeconds"], 2)
+
+    def test_no_premiere_without_a_written_episode_or_when_off(self):
+        d = self.daemon(gapHours=0)
+        self.session_of(d, minutes=10)     # left "writing"
+        self.ctx.t += 86400
+        d.handle(snap(), self.ctx.t)
+        self.assertEqual(self.events("premiere"), [])
+        self.out.seek(0)
+        self.out.truncate(0)
+        d2 = self.daemon(premiere=False, gapHours=0)
+        slug = P.slug_for(GAME["key"])
+        self.write(d2, slug, d2.store.episodes(slug)[0])
+        d.end_session(self.ctx.t)
+        self.ctx.t += 86400
+        d2.handle(snap(), self.ctx.t)
+        self.assertEqual(self.events("premiere"), [])
+
+
+# ---------------------------------------------------------------- writing
+
+class Writing(Base):
+    def test_write_episode_keeps_shown_frames_and_voices_it(self):
+        d = self.daemon()
+        slug, eps = self.session_of(d, minutes=15)
+        folder = d.store.episode_dir(slug, eps[0]["id"])
+        before = len(os.listdir(folder))
+        self.assertGreater(before, 6)
+        self.ctx.claude_out = answer(title="T‮itle", heroFrame=2, keyFrames=[1, 2])
+        ep = P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"])
+        self.assertEqual(ep["status"], "done")
+        self.assertEqual(ep["title"], "T itle")
+        self.assertEqual(ep["audio"], "voice.wav")
+        names = sorted(os.listdir(folder))
+        self.assertIn("voice.wav", names)
+        self.assertEqual(len(names) - 1, len(ep["frames"]))
+        self.assertLessEqual(len(ep["frames"]), 3)
+        # One turn, images inline, no tools, nothing saved.
+        argv = next(c for c in self.ctx.calls if c[0] == self.ctx.claude_path)
+        for flag in ["--tools", "--no-session-persistence", "--strict-mcp-config", "--json-schema"]:
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        msg = json.loads(self.ctx.claude_inputs[0])
+        kinds = [c["type"] for c in msg["message"]["content"]]
+        self.assertGreaterEqual(kinds.count("image"), 3)
+        self.assertLessEqual(kinds.count("image"), P.MAX_SEND)
+
+    def test_previous_episodes_go_along_for_continuity(self):
+        d = self.daemon()
+        slug, eps = self.session_of(d, minutes=10)
+        self.ctx.claude_out = answer(title="First Night")
+        P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"])
+        self.ctx.t += 86400
+        slug, eps = self.session_of(d, minutes=10)
+        self.assertEqual(eps[-1]["number"], 2)
+        self.ctx.claude_out = answer(title="Second Night")
+        P.write_episode(self.ctx, d.store, d.settings, slug, eps[-1]["id"])
+        msg = json.loads(self.ctx.claude_inputs[-1])
+        self.assertIn('"First Night"', msg["message"]["content"][0]["text"])
+
+    def test_failures_are_recorded_and_retried_at_start(self):
+        d = self.daemon()
+        slug, eps = self.session_of(d, minutes=10)
+        self.ctx.claude_out = {"__error__": "usage limit reached"}
+        d.writing.clear()
+        d.queue(slug, eps[0]["id"])
+        job = d.jobs.get_nowait()
+        d.jobs.put(job)
+        # Run the worker loop once, by hand.
+        slug_, id_ = d.jobs.get()
+        try:
+            P.write_episode(self.ctx, d.store, d.settings, slug_, id_)
+        except RuntimeError as e:
+            self.assertIn("usage limit", str(e))
+        d.store.update(slug, eps[0]["id"], lambda e: dict(e, status="failed", attempts=1, error="x"))
+        d2 = self.daemon()
+        d2.recover(self.ctx.t)
+        self.assertIn((slug, eps[0]["id"]), d2.writing)
+        d.store.update(slug, eps[0]["id"], lambda e: dict(e, attempts=P.MAX_ATTEMPTS))
+        d3 = self.daemon()
+        d3.recover(self.ctx.t)
+        self.assertNotIn((slug, eps[0]["id"]), d3.writing)
+
+    def test_claude_errors(self):
+        self.ctx.claude_out = TimeoutError()
+        with self.assertRaises(RuntimeError):
+            P.claude_json(self.ctx, "sonnet", "s", [], P.SCHEMA)
+        self.ctx.claude_out = {"__error__": "boom"}
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            P.claude_json(self.ctx, "sonnet", "s", [], P.SCHEMA)
+        self.ctx.claude_path = None
+        self.ctx.find_claude = lambda: None
+        with self.assertRaisesRegex(RuntimeError, "isn't installed"):
+            P.claude_json(self.ctx, "sonnet", "s", [], P.SCHEMA)
+
+    def test_no_voice_is_fine(self):
+        self.ctx.piper_ok = False
+        d = self.daemon()
+        slug, eps = self.session_of(d, minutes=10)
+        self.ctx.claude_out = answer()
+        ep = P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"])
+        self.assertEqual(ep["status"], "done")
+        self.assertNotIn("audio", ep)
+
+    def test_narration_has_lead_and_tail(self):
+        out = os.path.join(self.tmp, "n.wav")
+        self.assertTrue(P.narrate(self.ctx, P.clean_settings({}), "Previously, on it.", out))
+        self.assertAlmostEqual(P.wav_seconds(out), 2.0 + 1.6 + 2.2, delta=0.1)
+        self.assertFalse(os.path.exists(out + ".raw.wav"))
+
+    def test_story_so_far(self):
+        d = self.daemon()
+        for title in ("One", "Two"):
+            slug, eps = self.session_of(d, minutes=10)
+            self.ctx.claude_out = answer(title=title)
+            P.write_episode(self.ctx, d.store, d.settings, slug, eps[-1]["id"])
+            self.ctx.t += 86400
+        self.ctx.claude_out = {"story": "It all went dark.", "standing": "At the gate.", "spoken": "The story so far..."}
+        st = P.write_story(self.ctx, d.store, d.settings, slug)
+        self.assertEqual(st["episodes"], 2)
+        self.assertEqual(st["audio"], "story.wav")
+        p = P.story_payload(d.store, slug)
+        self.assertTrue(p["season"])
+        self.assertEqual(len(p["episode"]["frames"]), 2)
+        self.assertTrue(p["episode"]["audioPath"].endswith("story.wav"))
+        self.assertIn("Two", json.loads(self.ctx.claude_inputs[-1])["message"]["content"][0]["text"])
+        # From the desk: the last game with a story, no slug needed.
+        out = io.StringIO()
+        self.assertEqual(P.main(["premiere", "story"], ctx=self.ctx, out=out), 0)
+        self.assertEqual(json.loads(out.getvalue())["payload"]["game"]["slug"], slug)
+
+
+# ---------------------------------------------------------------- commands
+
+class Commands(Base):
+    def cmd(self, *argv):
+        out = io.StringIO()
+        rc = P.main(list(argv), ctx=self.ctx, out=out)
+        return rc, json.loads(out.getvalue())
+
+    def test_list_game_forget(self):
+        d = self.daemon()
+        slug, eps = self.session_of(d, minutes=10)
+        self.ctx.claude_out = answer()
+        P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"])
+        rc, lib = self.cmd("list")
+        self.assertEqual(rc, 0)
+        self.assertEqual(lib["games"][0]["name"], "Phantom Blade")
+        self.assertEqual(lib["games"][0]["latest"]["title"], "The Long Night")
+        rc, g = self.cmd("game", slug)
+        self.assertEqual(g["episodes"][0]["id"], eps[0]["id"])
+        rc, p = self.cmd("premiere")
+        self.assertTrue(p["ok"])
+        rc, _ = self.cmd("forget", slug, eps[0]["id"])
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(d.store.episode_dir(slug, eps[0]["id"])))
+        rc, lib = self.cmd("list")
+        self.assertEqual(lib["games"], [])
+        rc, _ = self.cmd("forget", slug)
+        self.assertFalse(os.path.exists(d.store.game_dir(slug)))
+
+    def test_bad_names_are_refused(self):
+        for argv in (["game", "../../x"], ["forget", "../.."], ["forget", "ok-slug", "../1"],
+                     ["rewrite", "a", "b"], ["narrate", "x/y", "1"], ["nope"]):
+            rc, out = self.cmd(*argv)
+            self.assertEqual(rc, 1, argv)
+            self.assertFalse(out["ok"])
+        self.assertTrue(os.path.isdir(self.tmp))
+
+    def test_voices_from_piper_folder_too(self):
+        shutil.rmtree(os.path.join(self.ctx.switchboard_data, "voices"))
+        self.assertIsNone(self.ctx.voice_path("en_US-ryan-high"))
+        vdir = os.path.join(self.tmp, "data", "piper", "voices")
+        os.makedirs(vdir)
+        open(os.path.join(vdir, "en_GB-alan-low.onnx"), "w").close()
+        self.assertEqual(self.ctx.voice_path("en_US-ryan-high"), os.path.join(vdir, "en_GB-alan-low.onnx"))
+
+    def test_status(self):
+        rc, st = self.cmd("status")
+        self.assertTrue(st["ok"])
+        self.assertTrue(st["claude"])
+        self.assertTrue(st["voice"])
+        self.assertFalse(st["gamemode"])
+
+    def test_gamemode_rules_follow_its_settings(self):
+        with open(self.ctx.gamemode_manifest, "w") as f:
+            json.dump({"barWidget": {"defaults": {"extraGames": "cmd:a = A, # off"}}}, f)
+        self.assertEqual(P.gamemode_rules(self.ctx), ["cmd:a = A"])
+        with open(self.ctx.shell_json, "w") as f:
+            json.dump({"bar": {"layout": {"left": [{"id": "auxxed.gamemode", "extraGames": "cmd:b\ncmd:c = C"}]}}}, f)
+        self.assertEqual(P.gamemode_rules(self.ctx), ["cmd:b", "cmd:c = C"])
+
+    def test_poll_snapshot_without_gamemode(self):
+        self.ctx.win = dict(self.ctx.win, **{"class": "steam_app_99"})
+        s = P.poll_snapshot(self.ctx)
+        self.assertEqual(s["focused"]["key"], "steam:99")
+        self.ctx.win = dict(self.ctx.win, **{"class": "firefox"})
+        self.assertIsNone(P.poll_snapshot(self.ctx)["focused"])
+        self.ctx.win = dict(self.ctx.win, **{"class": "Game.exe"})
+        self.assertEqual(P.poll_snapshot(self.ctx)["focused"]["name"], "Game")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

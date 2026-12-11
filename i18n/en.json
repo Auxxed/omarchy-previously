@@ -1,0 +1,43 @@
+{
+  "title": "Previously On",
+  "panel.idle": "Your game journal. Play something and it starts",
+  "panel.summary": {
+    "one": "%1 game in the journal",
+    "other": "%1 games in the journal"
+  },
+  "panel.keys": "↑↓ games · ←→ episodes · Enter play the recap · R rewrite · S story so far · X forget · P pause",
+  "game.episodes": {
+    "one": "%1 episode",
+    "other": "%1 episodes"
+  },
+  "empty.title": "Nothing in the journal yet",
+  "empty.body": "Play a game for eight minutes or more. While it has focus, a small frame of its window is kept every minute; when you quit, Claude writes the episode from them. The next time you start that game after a few hours away, its recap plays over the game while it loads.",
+  "episode.writing": "Writing…",
+  "episode.writingLong": "Claude is writing this episode from the frames…",
+  "episode.untitled": "Untitled",
+  "episode.failed": "Couldn't write this one: %1. Rewrite tries again.",
+  "episode.stopped": "WHERE YOU STOPPED",
+  "episode.next": "NEXT",
+  "episodes.all": "EPISODES",
+  "story.kicker": "THE STORY SO FAR",
+  "story.stale": "S again to add the newest",
+  "button.play": "Play",
+  "button.rewrite": "Rewrite",
+  "button.rewriting": "Writing…",
+  "button.story": "Story so far",
+  "button.storyBusy": "Writing…",
+  "button.forget": "Forget",
+  "button.forgetSure": "Forget it?",
+  "button.pause": "Pause",
+  "button.resume": "Resume",
+  "tooltip.pause": "Stop or go on keeping frames of this session (right click on the bar icon does the same)",
+  "tooltip.play": "Play this episode's recap over the screen, with the narration (Enter)",
+  "tooltip.rewrite": "Ask Claude for this episode again (R)",
+  "tooltip.story": "Every episode of this game in one narrated recap, for after a long break (S). Enter plays it",
+  "tooltip.forget": "Delete this episode and its frames (X, twice)",
+  "button.episode": "Episode",
+  "story.count": {
+    "one": "FROM %1 EPISODE",
+    "other": "FROM %1 EPISODES"
+  }
+}

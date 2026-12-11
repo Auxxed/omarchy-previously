@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "id": "auxxed.previously",
+  "name": "Previously On",
+  "version": "1.0.0",
+  "author": "Auxxed",
+  "license": "MIT",
+  "description": "\"Previously on…\" for your games. While you play, it keeps a small frame of the game's window every minute; when you quit, Claude writes the session up as an episode of your playthrough, with a title, a recap, where you stopped and what was next. The next time you start that game after a while away, the recap plays over it while it loads, narrated, with the frames slow-panned like a TV cold open. Every episode stays in a journal in the bar.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Previously On",
+    "description": "A film reel that goes red while it keeps frames of your game. Left click opens the journal, right click pauses this session.",
+    "category": "Media",
+    "aliases": [
+      "previously",
+      "recap",
+      "journal",
+      "story",
+      "games",
+      "episode"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "left",
+    "defaults": {
+      "record": true,
+      "interval": 60,
+      "minMinutes": 8,
+      "gapHours": 3,
+      "premiere": true,
+      "voice": true,
+      "voiceName": "en_US-ryan-high",
+      "volume": 0.9,
+      "writer": "claude",
+      "model": "sonnet",
+      "tone": "dark",
+      "skip": "",
+      "notify": true,
+      "hideWhenIdle": false
+    },
+    "schema": [
+      {
+        "key": "record",
+        "type": "boolean",
+        "label": "Keep frames while I play",
+        "description": "A small frame of the game's window every minute, only while it has focus and the screen is unlocked.",
+        "defaultValue": true
+      },
+      {
+        "key": "interval",
+        "type": "number",
+        "label": "Seconds between frames",
+        "description": "20 to 600. Frames that repeat the last one (a pause menu) or are black (loading) aren't kept.",
+        "defaultValue": 60
+      },
+      {
+        "key": "minMinutes",
+        "type": "number",
+        "label": "Shortest session that gets an episode (minutes)",
+        "defaultValue": 8
+      },
+      {
+        "key": "premiere",
+        "type": "boolean",
+        "label": "Play \"previously on\" when I come back",
+        "description": "Over the game while it loads, on the screen it opened on.",
+        "defaultValue": true
+      },
+      {
+        "key": "gapHours",
+        "type": "number",
+        "label": "Only after this many hours away",
+        "defaultValue": 3
+      },
+      {
+        "key": "voice",
+        "type": "boolean",
+        "label": "Narrate it",
+        "description": "Read aloud by a Piper voice (Switchboard's) over a low cinematic sting.",
+        "defaultValue": true
+      },
+      {
+        "key": "voiceName",
+        "type": "enum",
+        "label": "Narrator",
+        "options": ["en_US-ryan-high", "en_GB-alan-medium", "en_US-hfc_female-medium", "en_GB-jenny_dioco-medium"],
+        "defaultValue": "en_US-ryan-high"
+      },
+      {
+        "key": "volume",
+        "type": "number",
+        "label": "Narration volume (0.05 to 1.5)",
+        "defaultValue": 0.9
+      },
+      {
+        "key": "writer",
+        "type": "enum",
+        "label": "Episode writer",
+        "options": ["claude", "off"],
+        "description": "Claude: the session's frames go to Claude (Claude Code, your plan) once, when it ends. Off: nothing leaves the machine and episodes are frames only.",
+        "defaultValue": "claude"
+      },
+      {
+        "key": "model",
+        "type": "enum",
+        "label": "Claude model",
+        "options": ["sonnet", "haiku", "opus"],
+        "defaultValue": "sonnet"
+      },
+      {
+        "key": "tone",
+        "type": "enum",
+        "label": "Narrator's tone",
+        "options": ["dark", "deadpan", "hype", "cozy", "plain"],
+        "defaultValue": "dark"
+      },
+      {
+        "key": "skip",
+        "type": "string",
+        "label": "Never keep frames of",
+        "description": "Game names, separated by commas (a part of the name is enough, four letters or more).",
+        "defaultValue": ""
+      },
+      {
+        "key": "notify",
+        "type": "boolean",
+        "label": "Tell me when an episode is written",
+        "defaultValue": true
+      },
+      {
+        "key": "hideWhenIdle",
+        "type": "boolean",
+        "label": "Hide when idle",
+        "description": "No space in the bar until a game shows up.",
+        "defaultValue": false
+      }
+    ]
+  }
+}
