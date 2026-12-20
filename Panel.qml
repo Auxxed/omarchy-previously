@@ -48,6 +48,7 @@ Panel {
     return out
   }
   readonly property bool hideWhenIdle: current.hideWhenIdle === true
+  readonly property bool writerEnabled: current.writer === "claude"
 
   function pushSettings() {
     if (!leader || !service) return
@@ -96,6 +97,17 @@ Panel {
     var n = 0
     for (var i = 0; i < episodes.length; i++) if (episodes[i].status === "done") n++
     return n
+  }
+  readonly property string activeFramePath: {
+    if (heroOverride) return heroOverride
+    if (ep && ep.heroPath) return ep.heroPath
+    if (ep && ep.frames.length > 0) return ep.frames[ep.frames.length - 1].path
+    return ""
+  }
+  readonly property int activeFrameIndex: {
+    if (!ep || !activeFramePath) return -1
+    for (var i = 0; i < ep.frames.length; i++) if (ep.frames[i].path === activeFramePath) return i
+    return -1
   }
   readonly property bool writingThis: {
     if (!ep) return false
@@ -207,22 +219,48 @@ Panel {
     }
   }
 
-  function rewrite(tone) {
-    if (!service || !ep || rewriteBusy || ep.status === "writing") return
+  function writeEpisode(tone) {
+    if (!service || !ep || rewriteBusy || ep.status === "writing" || !writerEnabled || ep.frames.length === 0) return
+    var files = []
+    for (var i = 0; i < ep.frames.length; i++) {
+      var f = R.frameFile(ep.frames[i].path)
+      if (f) files.push(f)
+    }
+    if (files.length === 0) return
     rewriteBusy = true
-    var args = ["rewrite", ep.slug, ep.id]
+    busyNote = ""
+    var cmd = ep.status === "done" ? "rewrite" : "write"
+    var args = [cmd, ep.slug, ep.id, "--approve", "--frames", files.join(",")]
     if (tone) args = args.concat(["--tone", tone])
     service.run(args, function(msg) {
       if (!root) return
       root.rewriteBusy = false
       root.busyNote = msg && msg.ok ? "" : R.plain(msg && msg.error ? msg.error : "Couldn't write it", 160)
+      root.heroOverride = ""
+      root.loadGame()
+    })
+  }
+
+  function dropActiveFrame() {
+    if (!service || !ep || writingThis || storyView) return
+    var file = R.frameFile(activeFramePath)
+    if (!file) return
+    busyNote = ""
+    service.run(["drop-frame", ep.slug, ep.id, file], function(msg) {
+      if (!root) return
+      if (!msg || !msg.ok) {
+        root.busyNote = R.plain(msg && msg.error ? msg.error : "Couldn't remove frame", 160)
+        return
+      }
+      root.heroOverride = ""
       root.loadGame()
     })
   }
 
   function writeStory() {
-    if (!service || !game || storyBusy) return
+    if (!service || !game || storyBusy || !writerEnabled) return
     storyBusy = true
+    busyNote = ""
     service.run(["story", game.slug], function(msg) {
       if (!root) return
       root.storyBusy = false
@@ -232,9 +270,13 @@ Panel {
     })
   }
 
-  // S: the story so far. Written (again) when there's a newer episode.
+  // S: the story so far. Written (again) when there's a newer episode and writer is enabled.
   function storyButton() {
     if (storyBusy || doneCount === 0) return
+    if (!writerEnabled) {
+      if (story) storyView = !storyView
+      return
+    }
     if (!story || story.episodes < doneCount) writeStory()
     else storyView = !storyView
   }
@@ -326,7 +368,7 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) {
         var k = text.toLowerCase()
-        if (k === "r") root.rewrite("")
+        if (k === "r") root.writeEpisode("")
         else if (k === "s") root.storyButton()
         else if (k === "p") root.togglePause()
         else if (k === "x") root.forget()
@@ -567,6 +609,9 @@ Panel {
                     Label {
                       width: parent.width
                       text: R.ago(epRow.modelData.end, root.tickNow) + " · " + R.duration(epRow.modelData.played)
+                        + (epRow.modelData.status === "review" && root.writerEnabled ? " · " + strings.t("episode.reviewShort")
+                          : (epRow.modelData.status === "local" || (epRow.modelData.status === "review" && !root.writerEnabled)
+                            ? " · " + strings.t("episode.localShort") : ""))
                       color: root.faint
                       font.pixelSize: Style.font.caption
                       elide: Text.ElideRight
@@ -606,7 +651,7 @@ Panel {
                 Image {
                   id: heroImage
                   anchors.fill: parent
-                  source: R.fileUrl(root.heroOverride || (root.ep ? root.ep.heroPath : ""))
+                  source: R.fileUrl(root.activeFramePath)
                   sourceSize.width: 1280
                   fillMode: Image.PreserveAspectCrop
                   asynchronous: true
@@ -704,6 +749,45 @@ Panel {
                 wrapMode: Text.WordWrap
               }
 
+              Rectangle {
+                width: parent.width
+                visible: !root.storyView && !root.writingThis && !!root.ep && root.writerEnabled
+                  && (root.ep.status === "review" || root.ep.status === "local")
+                height: reviewCol.implicitHeight + Style.space(16)
+                radius: Style.cornerRadius
+                color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.05)
+
+                Column {
+                  id: reviewCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.margins: Style.space(8)
+                  spacing: Style.space(4)
+
+                  Kicker { text: strings.t("episode.reviewKicker") }
+                  Label {
+                    width: parent.width
+                    text: root.ep && root.ep.frames.length > 0
+                      ? strings.tn("episode.reviewBody", root.ep.frames.length).arg(root.ep.frames.length)
+                      : strings.t("episode.noFrames")
+                    color: root.dim
+                    font.pixelSize: Style.font.bodySmall
+                    wrapMode: Text.WordWrap
+                  }
+                }
+              }
+
+              Label {
+                width: parent.width
+                visible: !root.storyView && !root.writingThis && !!root.ep && !root.writerEnabled
+                  && (root.ep.status === "local" || root.ep.status === "review")
+                text: strings.t("episode.localOnly")
+                color: root.dim
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.WordWrap
+              }
+
               Label {
                 width: parent.width
                 visible: !root.storyView && !!root.ep && root.ep.recap !== ""
@@ -747,37 +831,76 @@ Panel {
                 }
               }
 
-              // The frames it was written from; click one to look at it.
-              Row {
-                visible: !root.storyView && !!root.ep && root.ep.frames.length > 1
+              // Captured frames: click any thumbnail to inspect it, or remove frames before sending.
+              Column {
+                width: parent.width
                 spacing: Style.space(6)
-                Repeater {
-                  model: root.ep ? root.ep.frames : []
-                  delegate: Item {
-                    id: strip
-                    required property var modelData
-                    readonly property bool on: (root.heroOverride || (root.ep ? root.ep.heroPath : "")) === modelData.path
-                    width: Math.floor((detail.width - Style.space(6) * 7) / 8)
-                    height: Math.round(width * 9 / 16)
-                    clip: true
-                    Image {
-                      anchors.fill: parent
-                      source: R.fileUrl(strip.modelData.path)
-                      sourceSize.width: 192
-                      fillMode: Image.PreserveAspectCrop
-                      asynchronous: true
-                      opacity: strip.on ? 1 : 0.6
-                    }
-                    Rectangle {
-                      anchors.fill: parent
-                      color: "transparent"
-                      border.width: Math.max(1, Style.space(2))
-                      border.color: strip.on ? root.accent : "transparent"
-                    }
-                    MouseArea {
-                      anchors.fill: parent
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: root.heroOverride = strip.modelData.path
+                visible: !root.storyView && !!root.ep && root.ep.frames.length > 0
+
+                Item {
+                  width: parent.width
+                  implicitHeight: Math.max(frameInfo.implicitHeight, dropFrameBtn.implicitHeight)
+
+                  Label {
+                    id: frameInfo
+                    anchors.left: parent.left
+                    anchors.right: dropFrameBtn.left
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.ep && root.activeFrameIndex >= 0
+                      ? strings.t("frames.selected")
+                          .arg(root.activeFrameIndex + 1)
+                          .arg(root.ep.frames.length)
+                          .arg(R.duration(root.ep.frames[root.activeFrameIndex].at))
+                      : ""
+                    color: root.faint
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+
+                  Button {
+                    id: dropFrameBtn
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: R.GLYPH.forget
+                    text: strings.t("button.removeFrame")
+                    tooltipText: strings.t("tooltip.removeFrame")
+                    enabled: !root.writingThis && root.activeFramePath !== ""
+                    onClicked: root.dropActiveFrame()
+                  }
+                }
+
+                Grid {
+                  columns: 5
+                  spacing: Style.space(6)
+                  Repeater {
+                    model: root.ep ? root.ep.frames : []
+                    delegate: Item {
+                      id: strip
+                      required property var modelData
+                      readonly property bool on: root.activeFramePath === modelData.path
+                      width: Math.floor((detail.width - Style.space(6) * 4) / 5)
+                      height: Math.round(width * 9 / 16)
+                      clip: true
+                      Image {
+                        anchors.fill: parent
+                        source: R.fileUrl(strip.modelData.path)
+                        sourceSize.width: 240
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        opacity: strip.on ? 1 : 0.65
+                      }
+                      Rectangle {
+                        anchors.fill: parent
+                        color: "transparent"
+                        border.width: Math.max(1, Style.space(2))
+                        border.color: strip.on ? root.accent : "transparent"
+                      }
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.heroOverride = strip.modelData.path
+                      }
                     }
                   }
                 }
@@ -796,20 +919,23 @@ Panel {
                   onClicked: root.playEpisode()
                 }
                 Button {
-                  iconText: R.GLYPH.rewrite
-                  text: root.rewriteBusy ? strings.t("button.rewriting") : strings.t("button.rewrite")
-                  tooltipText: strings.t("tooltip.rewrite")
+                  iconText: root.ep && root.ep.status === "done" ? R.GLYPH.rewrite : R.GLYPH.writing
+                  text: root.rewriteBusy ? strings.t("button.rewriting")
+                    : (root.ep && root.ep.status === "done" ? strings.t("button.rewrite")
+                      : strings.tn("button.sendFrames", root.ep ? root.ep.frames.length : 0).arg(root.ep ? root.ep.frames.length : 0))
+                  tooltipText: !root.writerEnabled ? strings.t("tooltip.writerOff")
+                    : (root.ep && root.ep.status === "done" ? strings.t("tooltip.rewrite") : strings.t("tooltip.sendFrames"))
                   visible: !root.storyView
-                  enabled: !!root.ep && !root.writingThis && root.ep.frames.length > 0
+                  enabled: root.writerEnabled && !!root.ep && !root.writingThis && root.ep.frames.length > 0
                   iconSpinning: root.rewriteBusy
-                  onClicked: root.rewrite("")
+                  onClicked: root.writeEpisode("")
                 }
                 Button {
                   iconText: R.GLYPH.story
                   text: root.storyBusy ? strings.t("button.storyBusy") : (root.storyView ? strings.t("button.episode") : strings.t("button.story"))
-                  tooltipText: strings.t("tooltip.story")
+                  tooltipText: !root.writerEnabled && !root.story ? strings.t("tooltip.writerOff") : strings.t("tooltip.story")
                   selected: root.storyView
-                  enabled: !root.storyBusy && root.doneCount > 0
+                  enabled: !root.storyBusy && root.doneCount > 0 && (root.writerEnabled || !!root.story)
                   iconSpinning: root.storyBusy
                   onClicked: root.storyButton()
                 }

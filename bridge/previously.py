@@ -5,33 +5,36 @@
         Long-running, started by the plugin's Service. It follows the games
         Game Mode sees (auxxed.gamemode's own `watch`, or a simple poll of the
         focused window without it), keeps a small frame of the game's window
-        every minute or so while it has focus, and when the session ends asks
-        Claude for the episode: a "previously on" recap of what the frames
-        show, then renders the narration. When a game starts again after a
-        while away it hands the last episode to the Service to play.
+        every minute or so while it has focus, and when the session ends stages
+        up to 10 frames locally for review (nothing is sent automatically).
+        When a game starts again after a while away it hands the last written
+        episode to the Service to play.
         One JSON line per event on stdout:
           {"type": "status", "session": {...}|null, "writing": [...], ...}
           {"type": "premiere", "payload": {...}}
-          {"type": "episode", "slug": S, "id": ID, "status": "done"|"failed"}
+          {"type": "episode", "slug": S, "id": ID, "status": "local"|"review"|"done"|"failed"}
 
     previously.py list                       every game, with its latest episode
     previously.py game SLUG                  one game and all its episodes, newest first
     previously.py premiere [SLUG] [ID|story] what the overlay plays (the last game played without SLUG)
     previously.py premiere sample            the sample episode that ships with the plugin
-    previously.py rewrite SLUG ID [--tone T] ask Claude for that episode again
-    previously.py narrate SLUG ID            render its narration again
+    previously.py drop-frame SLUG ID FILE    delete one frame from a local episode
+    previously.py write SLUG ID --approve    send reviewed frames to Claude (requires writer=claude)
+    previously.py rewrite SLUG ID --approve [--tone T]  ask Claude for that episode again (requires writer=claude)
+    previously.py narrate SLUG ID            render its narration again (local Piper)
     previously.py forget SLUG [ID]           drop one episode, or the whole game
-    previously.py story SLUG                 the story so far: every episode in one recap
+    previously.py story SLUG                 the story so far: every episode in one recap (requires writer=claude)
     previously.py pause | resume             stop or go on keeping frames of this session
     previously.py status
         One JSON object out.
 
-Frames are kept only of the game's own window, only while it has focus, and
-never while the screen is locked. Each is a JPEG at most 1280 px wide in
-~/.local/share/auxxed.previously/games/<game>/<episode>/. When the episode is
-written, only the frames it shows are kept. Window titles are never written.
-The frames go to Claude (Claude Code's `claude -p`) only when an episode is
-written; with the writer off nothing leaves the machine.
+Frames are kept only of the game's own window, only while it has focus, never
+while the screen is locked, and skipped when another floating/pinned window or
+transient overlay overlaps the game. Each is a JPEG at most 1280 px wide in
+~/.local/share/auxxed.previously/games/<game>/<episode>/. Window titles are
+never written. By default the writer is off (local-only). Even with Claude
+enabled, frames are staged locally when play ends and only sent to Claude
+(`claude -p`) after you review them and explicitly approve sending.
 """
 
 import base64
@@ -98,7 +101,7 @@ DEFAULTS = {
     "interval": 60,
     "minMinutes": 8,
     "gapHours": 3,
-    "writer": "claude",
+    "writer": "off",
     "model": "sonnet",
     "tone": "dark",
     "premiere": True,
@@ -106,6 +109,15 @@ DEFAULTS = {
     "voiceName": "en_US-ryan-high",
     "skip": "",
 }
+
+PERSISTENT_LAYERS = frozenset({
+    "omarchy-background",
+    "omarchy-bar",
+    "omarchy-dock",
+    "omarchy-notifications",
+    "wallpaper",
+    "waybar",
+})
 
 KINDS = ("story", "match", "sandbox", "unclear")
 
@@ -462,7 +474,7 @@ def clean_episode(ep):
             except (TypeError, ValueError):
                 continue
             frames.append({"file": fr["file"], "at": max(0, at)})
-    status = ep.get("status") if ep.get("status") in ("writing", "done", "failed", "local") else "writing"
+    status = ep.get("status") if ep.get("status") in ("review", "writing", "done", "failed", "local") else "local"
     out = {
         "id": ep_id,
         "start": start,
@@ -577,7 +589,67 @@ def game_window(ctx, session):
         return None
     if w < MIN_WINDOW[0] or h < MIN_WINDOW[1] or win.get("hidden"):
         return None
-    return {"x": x, "y": y, "w": w, "h": h, "monitor": win.get("monitor"), "fullscreen": bool(win.get("fullscreen"))}
+    ws = win.get("workspace")
+    ws_id = ws.get("id") if isinstance(ws, dict) and isinstance(ws.get("id"), int) else None
+    return {"address": str(win.get("address") or ""), "x": x, "y": y, "w": w, "h": h,
+            "monitor": win.get("monitor"), "workspace": ws_id, "fullscreen": bool(win.get("fullscreen"))}
+
+
+def rects_overlap(ax, ay, aw, ah, bx, by, bw, bh):
+    return aw > 0 and ah > 0 and bw > 0 and bh > 0 and ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+
+def occluded(ctx, win, mon=None):
+    """Return a reason if another floating/pinned window or transient overlay
+    layer overlaps the game window's capture region, else None."""
+    clients = ctx.hypr_json("clients")
+    if isinstance(clients, list):
+        for c in clients:
+            if not isinstance(c, dict):
+                continue
+            if str(c.get("address") or "") == win.get("address"):
+                continue
+            if c.get("mapped") is False or c.get("hidden") or c.get("visible") is False:
+                continue
+            pinned = bool(c.get("pinned"))
+            floating = bool(c.get("floating"))
+            if not (pinned or floating):
+                continue
+            c_ws = c.get("workspace", {}).get("id") if isinstance(c.get("workspace"), dict) else None
+            if not pinned and (win.get("workspace") is None or c_ws != win.get("workspace")):
+                continue
+            if win.get("fullscreen") and not (pinned or c.get("allowedOverFullscreen")):
+                continue
+            try:
+                cx, cy = int(c["at"][0]), int(c["at"][1])
+                cw, ch = int(c["size"][0]), int(c["size"][1])
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue
+            if rects_overlap(win["x"], win["y"], win["w"], win["h"], cx, cy, cw, ch):
+                return "occluded"
+    layers = ctx.hypr_json("layers")
+    mon_name = mon.get("name") if isinstance(mon, dict) else None
+    if isinstance(layers, dict) and mon_name and isinstance(layers.get(mon_name), dict):
+        levels = layers[mon_name].get("levels")
+        if isinstance(levels, dict):
+            for lvl in ("2", "3"):
+                for layer in levels.get(lvl) or []:
+                    if not isinstance(layer, dict):
+                        continue
+                    ns = str(layer.get("namespace") or "").lower()
+                    if ns in PERSISTENT_LAYERS:
+                        continue
+                    try:
+                        alpha = float(layer.get("alpha", 1))
+                        lx, ly = int(layer["x"]), int(layer["y"])
+                        lw, lh = int(layer["w"]), int(layer["h"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if alpha <= 0:
+                        continue
+                    if rects_overlap(win["x"], win["y"], win["w"], win["h"], lx, ly, lw, lh):
+                        return "overlay"
+    return None
 
 
 def capture(ctx, store, session, now):
@@ -587,10 +659,13 @@ def capture(ctx, store, session, now):
     win = game_window(ctx, session)
     if not win:
         return None, "not-focused"
+    mon = monitor_of(ctx, win) or {}
+    blocked = occluded(ctx, win, mon)
+    if blocked:
+        return None, blocked
     grim = ctx.which("grim")
     if not grim:
         return None, "no-grim"
-    mon = monitor_of(ctx, win) or {}
     mscale = num(mon.get("scale"), 0.25, 4, 1.0)
     scale = min(mscale, MAX_WIDTH / float(win["w"]))
     at = max(0, int(now - session["start"]))
@@ -620,6 +695,17 @@ def capture(ctx, store, session, now):
 
 
 # ----------------------------------------------------------------- Claude
+
+def writer_enabled(settings):
+    """True only when the user explicitly enabled Claude in settings."""
+    return isinstance(settings, dict) and settings.get("writer") == "claude"
+
+
+def require_writer(settings):
+    """Central guard enforced on every outbound AI writer path."""
+    if not writer_enabled(settings):
+        raise RuntimeError("Episode writer is off (local-only mode). Enable Claude in settings to write recaps.")
+
 
 def system_prompt(game, tone):
     return (
@@ -661,9 +747,11 @@ def episode_prompt(game, ep, previous, frames):
     return "\n".join(lines)
 
 
-def claude_json(ctx, model, system, content, schema, timeout=CLAUDE_TIMEOUT):
+def claude_json(ctx, settings, system, content, schema, timeout=CLAUDE_TIMEOUT):
     """One headless Claude Code turn with images inline: no tools, no MCP, no
     settings or hooks, nothing saved. Returns the structured output."""
+    require_writer(settings)
+    model = settings.get("model") if settings.get("model") in MODELS else DEFAULTS["model"]
     exe = ctx.find_claude()
     if not exe:
         raise RuntimeError("Claude Code isn't installed")
@@ -749,9 +837,46 @@ def apply_written(ep, out, sent):
     return ep
 
 
-def write_episode(ctx, store, settings, slug, ep_id, tone=None):
-    """Ask Claude for one episode, keep the frames it shows, render the
-    narration. Returns the episode."""
+def drop_frame(store, slug, ep_id, frame_file):
+    """Delete one captured frame from a local episode (before or after writing)."""
+    if not FRAME_RE.fullmatch(frame_file or ""):
+        raise ValueError("not a frame")
+    store.episode_dir(slug, ep_id)
+    found = [False]
+
+    def remove(ep):
+        kept = [f for f in ep["frames"] if f["file"] != frame_file]
+        if len(kept) == len(ep["frames"]):
+            return ep
+        found[0] = True
+        ep["frames"] = kept
+        if ep.get("hero") == frame_file:
+            if kept:
+                ep["hero"] = kept[-1]["file"]
+            else:
+                ep.pop("hero", None)
+        return ep
+
+    updated = store.update(slug, ep_id, remove)
+    if updated is None:
+        raise RuntimeError("no such episode")
+    if not found[0]:
+        raise RuntimeError("no such frame")
+    path = store.frame_path(slug, ep_id, frame_file)
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return updated
+
+
+def write_episode(ctx, store, settings, slug, ep_id, tone=None, approved=False, frame_files=None):
+    """Ask Claude for one episode after explicit user review/approval, keep
+    the frames it shows, render the narration. Returns the episode."""
+    require_writer(settings)
+    if not approved:
+        raise RuntimeError("Review and approve the captured frames before sending them to Claude.")
     game = store.game(slug)
     eps = store.episodes(slug)
     ep = next((e for e in eps if e["id"] == str(ep_id)), None)
@@ -759,6 +884,9 @@ def write_episode(ctx, store, settings, slug, ep_id, tone=None):
         raise RuntimeError("no such episode")
     folder = store.episode_dir(slug, ep_id)
     frames = [f for f in ep["frames"] if os.path.isfile(os.path.join(folder, f["file"]))]
+    if frame_files is not None:
+        allowed = {f for f in frame_files if FRAME_RE.fullmatch(str(f or ""))}
+        frames = [f for f in frames if f["file"] in allowed]
     if not frames:
         raise RuntimeError("no frames to write from")
     previous = [e for e in eps if e["start"] < ep["start"] and e["status"] == "done"][-3:]
@@ -769,7 +897,7 @@ def write_episode(ctx, store, settings, slug, ep_id, tone=None):
         content.append(image_block(os.path.join(folder, f["file"])))
     content.append({"type": "text", "text": "Write this episode."})
     tone = tone if tone in TONES else settings["tone"]
-    out = claude_json(ctx, settings["model"], system_prompt(game["name"], tone), content, SCHEMA)
+    out = claude_json(ctx, settings, system_prompt(game["name"], tone), content, SCHEMA)
 
     def done(e):
         e = dict(e)
@@ -804,6 +932,7 @@ def write_episode(ctx, store, settings, slug, ep_id, tone=None):
 
 def write_story(ctx, store, settings, slug):
     """The story so far, from every written episode (text only, cheap)."""
+    require_writer(settings)
     game = store.game(slug)
     eps = [e for e in store.episodes(slug) if e["status"] == "done" and e.get("kind") != "unclear"]
     if not eps:
@@ -819,7 +948,7 @@ def write_story(ctx, store, settings, slug):
         "what was next; spoken, the same for reading aloud, at most 110 words, starting 'The story so far, in %s...'."
         % (TONES.get(settings["tone"], TONES["dark"]), game["name"])
     )
-    out = claude_json(ctx, settings["model"], system, [{"type": "text", "text": "\n".join(lines)}], STORY_SCHEMA)
+    out = claude_json(ctx, settings, system, [{"type": "text", "text": "\n".join(lines)}], STORY_SCHEMA)
     story = {"story": clean(out.get("story"), 1600), "standing": clean(out.get("standing"), 400),
              "spoken": clean(out.get("spoken"), 900), "episodes": len(eps), "at": int(ctx.now())}
     voice = os.path.join(store.game_dir(slug), "story.wav")
@@ -1210,15 +1339,18 @@ class Daemon:
 
     def recover(self, now):
         """At start: a session left by the last run is continued if its game
-        is still up (the next snapshot says), else closed."""
+        is still up (the next snapshot says), else closed. Never auto-uploads
+        or retries episodes in the background: interrupted 'writing' episodes
+        are returned to 'review' (when writer is enabled) or 'local'."""
         s = self.load_session()
         if s:
             self.session = s
             self.gone_since = s["seen"]
+        fallback = "review" if writer_enabled(self.settings) else "local"
         for slug in self.store.slugs():
             for e in self.store.episodes(slug):
-                if e["status"] == "writing" or (e["status"] == "failed" and e["attempts"] < MAX_ATTEMPTS):
-                    self.queue(slug, e["id"])
+                if e["status"] == "writing":
+                    self.store.update(slug, e["id"], lambda ep, st=fallback: dict(ep, status=st))
 
     # -- snapshots
 
@@ -1310,18 +1442,26 @@ class Daemon:
             shutil.rmtree(folder, ignore_errors=True)
             self.status(force=True)
             return
-        ep = {"id": s["id"], "start": s["start"], "end": end, "played": played, "number": s.get("number", 1),
-              "frames": frames, "status": "writing" if self.settings["writer"] == "claude" else "local",
-              "attempts": 0}
-        if self.settings["writer"] != "claude":
-            # Nothing leaves the machine: a frames-only episode.
-            ep["title"] = "Episode %d" % ep["number"]
-            ep["hero"] = frames[-1]["file"]
+        selected = choose_frames(frames, MAX_SEND)
+        keep_files = {f["file"] for f in selected}
+        for f in frames:
+            if f["file"] not in keep_files:
+                try:
+                    os.remove(os.path.join(folder, f["file"]))
+                except OSError:
+                    pass
+        # Never send frames automatically when play ends. Stage the exact
+        # candidate frames locally so the user can inspect/remove any frame
+        # with overlays or notifications before explicitly approving send.
+        status = "review" if writer_enabled(self.settings) else "local"
+        ep = {
+            "id": s["id"], "start": s["start"], "end": end, "played": played,
+            "number": s.get("number", 1), "frames": selected, "status": status,
+            "title": "Episode %d" % s.get("number", 1), "hero": selected[-1]["file"],
+            "attempts": 0,
+        }
         self.store.add(s["slug"], ep)
-        if self.settings["writer"] == "claude":
-            self.queue(s["slug"], s["id"])
-        else:
-            self.emit({"type": "episode", "slug": s["slug"], "id": s["id"], "status": "local"})
+        self.emit({"type": "episode", "slug": s["slug"], "id": s["id"], "status": status})
         self.status(force=True)
 
     # -- time
@@ -1361,19 +1501,27 @@ class Daemon:
 
     # -- writing
 
-    def queue(self, slug, ep_id):
+    def queue(self, slug, ep_id, approved=False):
+        if not writer_enabled(self.settings) or not approved:
+            return False
         with self.write_lock:
             if (slug, ep_id) in self.writing:
-                return
+                return False
             self.writing.add((slug, ep_id))
-        self.jobs.put((slug, ep_id))
+        self.jobs.put((slug, ep_id, True))
+        return True
 
     def work(self):
         while True:
-            slug, ep_id = self.jobs.get()
+            item = self.jobs.get()
+            if item is None:
+                break
+            slug, ep_id = item[0], item[1]
+            approved = bool(item[2]) if len(item) > 2 else False
             status = "failed"
             try:
-                write_episode(self.ctx, self.store, self.settings, slug, ep_id)
+                require_writer(self.settings)
+                write_episode(self.ctx, self.store, self.settings, slug, ep_id, approved=approved)
                 status = "done"
             except (RuntimeError, OSError, ValueError) as e:
                 msg = clean(str(e), 200)
@@ -1461,6 +1609,9 @@ class Daemon:
 
 # ------------------------------------------------------------------- main
 
+BOOL_FLAGS = frozenset({"--approve"})
+
+
 def options(argv):
     pos, flags = [], {}
     i = 0
@@ -1469,6 +1620,10 @@ def options(argv):
         if a == "--":
             pos.extend(argv[i + 1:])
             break
+        if a in BOOL_FLAGS:
+            flags[a[2:]] = True
+            i += 1
+            continue
         if a.startswith("--") and i + 1 < len(argv):
             flags[a[2:]] = argv[i + 1]
             i += 2
@@ -1492,7 +1647,7 @@ def main(argv, ctx=None, out=None):
     ctx = ctx or Ctx()
     out = out or sys.stdout
     if not argv:
-        emit_to(out, {"ok": False, "error": "usage: daemon | list | game | premiere | rewrite | narrate | forget | story | pause | resume | status"})
+        emit_to(out, {"ok": False, "error": "usage: daemon | list | game | premiere | drop-frame | write | rewrite | narrate | forget | story | pause | resume | status"})
         return 2
     cmd, rest = argv[0], argv[1:]
     pos, flags = options(rest)
@@ -1534,10 +1689,32 @@ def main(argv, ctx=None, out=None):
                 slug = lib[0]["slug"] if lib else None
             payload = premiere_payload(store, slug, pos[1] if len(pos) > 1 else None) if slug else None
             result = {"ok": bool(payload), "payload": payload} if payload else {"ok": False, "error": "no episode yet"}
-        elif cmd == "rewrite" and len(pos) == 2:
-            store.update(pos[0], pos[1], lambda e: dict(e, status="writing"))
-            ep = write_episode(ctx, store, settings, pos[0], pos[1], tone=flags.get("tone"))
+        elif cmd == "drop-frame" and len(pos) == 3:
+            ep = drop_frame(store, pos[0], pos[1], pos[2])
             result = {"ok": True, "episode": episode_view(store, pos[0], ep)}
+        elif cmd in ("write", "rewrite") and len(pos) == 2:
+            require_writer(settings)
+            if not flags.get("approve"):
+                raise RuntimeError("Review and approve the captured frames before sending them to Claude.")
+            frame_files = None
+            if "frames" in flags:
+                raw_files = [x.strip() for x in str(flags["frames"] or "").split(",") if x.strip()]
+                if not raw_files or any(not FRAME_RE.fullmatch(x) for x in raw_files):
+                    raise ValueError("invalid frame list")
+                frame_files = raw_files
+            slug, ep_id = pos[0], pos[1]
+            existing = next((e for e in store.episodes(slug) if e["id"] == ep_id), None)
+            if existing is None:
+                raise RuntimeError("no such episode")
+            store.update(slug, ep_id, lambda e: dict(e, status="writing"))
+            try:
+                ep = write_episode(ctx, store, settings, slug, ep_id, tone=flags.get("tone"),
+                                   approved=True, frame_files=frame_files)
+            except (RuntimeError, ValueError, OSError) as e:
+                msg = clean(str(e), 200)
+                store.update(slug, ep_id, lambda ep_: dict(ep_, status="failed", attempts=ep_.get("attempts", 0) + 1, error=msg))
+                raise
+            result = {"ok": True, "episode": episode_view(store, slug, ep)}
         elif cmd == "narrate" and len(pos) == 2:
             ep = next((e for e in store.episodes(pos[0]) if e["id"] == pos[1]), None)
             if not ep or not ep.get("spoken"):
@@ -1557,6 +1734,7 @@ def main(argv, ctx=None, out=None):
                     shutil.rmtree(store.game_dir(pos[0]), ignore_errors=True)
                 result = {"ok": True}
         elif cmd == "story" and len(pos) == 1:
+            require_writer(settings)
             result = {"ok": True, "story": write_story(ctx, store, settings, pos[0])}
         elif cmd in ("pause", "resume"):
             path = os.path.join(private_dir(ctx.state_dir), "pause")
@@ -1572,7 +1750,7 @@ def main(argv, ctx=None, out=None):
             result = {"ok": True, "claude": bool(ctx.find_claude()), "piper": bool(ctx.find_piper()),
                       "voice": bool(ctx.voice_path(settings["voiceName"])), "grim": bool(ctx.which("grim")),
                       "magick": bool(ctx.which("magick")), "gamemode": os.path.isfile(ctx.gamemode_bridge),
-                      "games": len(store.slugs())}
+                      "writer": settings["writer"], "games": len(store.slugs())}
         else:
             result = {"ok": False, "error": "unknown command"}
     except (RuntimeError, ValueError, OSError) as e:

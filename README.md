@@ -3,10 +3,13 @@
 **Come back to a game after a few days and get a TV-style "Previously on…" recap.**
 
 While you play, this Omarchy shell plugin keeps a small picture of the game
-window about once a minute. When you stop, Claude looks at a handful of them
-and writes the session up as an episode: a title, what happened, exactly where
-you stopped, and what you were about to do. A narrator reads it over a short
-sting.
+window about once a minute in a local journal. By default, **everything stays
+local** (*Episode writer: off*). If you enable Claude in the widget settings,
+ended sessions are staged for review — frames are **never sent automatically**.
+You inspect the captured thumbnails in the journal, remove any frame that
+caught a notification or overlay, and explicitly click **Send frames to Claude**
+to generate a title, recap, where you stopped, what was next, and local Piper
+narration.
 
 The next time you open that game, at least three hours later, the screen goes
 dark for twenty seconds. **PREVIOUSLY ON**, the game's name and how long you've
@@ -22,8 +25,9 @@ the whole story of a game when you return after weeks away.
   return after a gap: slow pans over the session's frames, narration,
   subtitles timed to the voice, then *Where you stopped* and *Next*.
 - **The journal** (bar widget). Every game and its episodes, newest first.
-  Each episode has a hero frame, the recap, a filmstrip of the key frames, and
-  buttons to play it, rewrite it in another tone, or forget it.
+  Each episode has a full-size frame preview, a thumbnail grid of every staged
+  frame, per-frame removal before sending, and buttons to send reviewed frames
+  to Claude, play a written recap, rewrite it, or forget it.
 - **The story so far.** Every episode of a game condensed into one narrated
   recap with one frame per session, for after a long break.
 - **Match reports.** Competitive and multiplayer sessions get a short match
@@ -42,19 +46,30 @@ Game Mode, it polls the focused window for Steam games, gamescope and Windows
 `.exe` windows.
 
 A session starts when a game is focused and ends 90 seconds after the game
-closes. Pictures are kept only while the game window is focused and the screen
-isn't locked. Alt-tab away and nothing is captured. Sessions shorter than 8
+closes. Pictures are kept only while the game window is focused, the screen
+isn't locked, and no floating/pinned window or transient overlay overlaps the
+game window. Alt-tab away and nothing is captured. Sessions shorter than 8
 minutes are thrown away.
 
 ## Privacy
 
+- **Local-only by default (`Writer: off`).** Nothing leaves this computer out
+  of the box. All outbound paths (`write`, `rewrite`, `story`, and daemon
+  startup/recovery) strictly enforce the `writer` setting and are blocked when
+  `writer` is `off`.
+- **No automatic uploads — review before sending.** Even when you switch
+  *Episode writer* to `claude`, ending a play session only stages up to 10
+  candidate frames locally in `~/.local/share/auxxed.previously/`. Because
+  compositor region capture can still include desktop notifications or overlays,
+  the journal lets you inspect every staged frame at full size and delete any
+  individual frame before explicitly clicking **Send frames to Claude** (or
+  running `previously.py write SLUG ID --approve` with `writer: "claude"`).
 - **Frames stay on this computer** in `~/.local/share/auxxed.previously/`.
-  Each episode keeps 8 frames at most; the rest are deleted once it's written.
-- **To write an episode, up to 10 frames go to Claude**: one request per
-  session, made by Claude Code (`claude -p`) with your own login. It uses no
-  tools and saves no session.
-- **Writer: off** keeps everything local: episodes are just frames, with no
-  recap and no voice.
+  Extra intermediate frames are deleted when the session ends, and once an
+  episode is written at most 8 key frames are kept.
+- **When you explicitly send an episode to Claude**, only the reviewed frames
+  (up to 10) go in one request via Claude Code (`claude -p`) with your own
+  login, `--tools ""`, `--strict-mcp-config`, and `--no-session-persistence`.
 - **Skip list**: games whose names match are never recorded (for example
   `Steam, Discord` or a game with personal information on screen).
 - **Pause** (right-click the bar icon, or `P` in the journal) stops recording
@@ -103,7 +118,7 @@ Open the bar's settings for the widget:
 | Recap after | 3 h | The overlay plays when you return after this long (0 = always) |
 | Recap on return | on | The full-screen overlay |
 | Narration / Voice / Volume | on / en_US-ryan-high / 0.9 | Piper |
-| Writer | Claude | `off` keeps everything local |
+| Writer | off | Local-only by default; set `claude` to unlock manual review-and-send in the journal |
 | Model | sonnet | haiku is faster, opus is slower and costs more |
 | Tone | dark | dark, deadpan, hype, cozy, plain |
 | Skip | | Comma-separated game names never recorded |
@@ -112,7 +127,7 @@ Open the bar's settings for the widget:
 
 ## Keys (journal)
 
-`↑ ↓` games · `← →` episodes · `Enter` play · `R` rewrite · `S` story so far ·
+`↑ ↓` games · `← →` episodes · `Enter` play · `R` send / rewrite (when Claude writer is enabled) · `S` story so far ·
 `P` pause · `X` forget (press twice)
 
 ## From the command line

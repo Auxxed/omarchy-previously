@@ -51,6 +51,11 @@ function pathOk(path, root) {
   return !root || p.indexOf(root) === 0
 }
 
+function frameFile(path) {
+  var m = /\/([0-9]{1,6}\.jpg)$/.exec(String(path || ""))
+  return m ? m[1] : ""
+}
+
 function fileUrl(path) {
   return path ? "file://" + encodeURI(String(path)).replace(/#/g, "%23").replace(/\?/g, "%3F") : ""
 }
@@ -163,7 +168,7 @@ function cleanEpisode(e, root) {
   if (!e || typeof e !== "object" || !ID_RE.test(String(e.id || "")) || !SLUG_RE.test(String(e.slug || ""))) return null
   var tags = []
   if (e.tags instanceof Array) for (var i = 0; i < e.tags.length && tags.length < 6; i++) { var t = plain(e.tags[i], 40); if (t) tags.push(t) }
-  var status = ["writing", "done", "failed", "local"].indexOf(e.status) >= 0 ? e.status : "writing"
+  var status = ["review", "writing", "done", "failed", "local"].indexOf(e.status) >= 0 ? e.status : "local"
   return {
     id: String(e.id),
     slug: String(e.slug),
@@ -219,7 +224,7 @@ function cleanPayload(p, root) {
 }
 
 function cleanStatus(m) {
-  var out = { session: null, writing: [], record: true, writer: "claude" }
+  var out = { session: null, writing: [], record: true, writer: "off" }
   if (!m || typeof m !== "object") return out
   var s = m.session
   if (s && typeof s === "object" && SLUG_RE.test(String(s.slug || ""))) {
@@ -241,7 +246,7 @@ function cleanStatus(m) {
     }
   }
   out.record = m.record !== false
-  out.writer = m.writer === "off" ? "off" : "claude"
+  out.writer = m.writer === "claude" ? "claude" : "off"
   return out
 }
 
@@ -349,6 +354,7 @@ function metaLine(ep) {
   if (when) bits.push(when)
   bits.push(duration(ep.played))
   if (ep.status === "local") bits.push("frames only")
+  if (ep.status === "review") bits.push("ready to review")
   return bits.join(" · ")
 }
 
@@ -372,7 +378,7 @@ function settingsArg(s) {
     interval: Math.round(num(s.interval, 20, 600, 60)),
     minMinutes: num(s.minMinutes, 1, 240, 8),
     gapHours: num(s.gapHours, 0, 720, 3),
-    writer: s.writer === "off" ? "off" : "claude",
+    writer: s.writer === "claude" ? "claude" : "off",
     model: MODELS.indexOf(s.model) >= 0 ? s.model : "sonnet",
     tone: TONES.indexOf(s.tone) >= 0 ? s.tone : "dark",
     premiere: s.premiere !== false,

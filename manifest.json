@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Auxxed",
   "license": "MIT",
-  "description": "\"Previously on…\" for your games. While you play, it keeps a small frame of the game's window every minute; when you quit, Claude writes the session up as an episode of your playthrough, with a title, a recap, where you stopped and what was next. The next time you start that game after a while away, the recap plays over it while it loads, narrated, with the frames slow-panned like a TV cold open. Every episode stays in a journal in the bar.",
+  "description": "\"Previously on…\" for your games. While you play, it keeps a small frame of the game's window every minute in a local journal. Local-only by default; optionally enable Claude to review your captured frames, remove any you don't want to share, and send them to write a narrated episode recap that plays when you return after a while away.",
   "kinds": [
     "service",
     "bar-widget"
@@ -37,7 +37,7 @@
       "voice": true,
       "voiceName": "en_US-ryan-high",
       "volume": 0.9,
-      "writer": "claude",
+      "writer": "off",
       "model": "sonnet",
       "tone": "dark",
       "skip": "",
@@ -102,9 +102,9 @@
         "key": "writer",
         "type": "enum",
         "label": "Episode writer",
-        "options": ["claude", "off"],
-        "description": "Claude: the session's frames go to Claude (Claude Code, your plan) once, when it ends. Off: nothing leaves the machine and episodes are frames only.",
-        "defaultValue": "claude"
+        "options": ["off", "claude"],
+        "description": "Off (default): everything stays local and episodes are frames only. Claude: unlocks manual review-and-send in the journal — frames are never sent automatically.",
+        "defaultValue": "off"
       },
       {
         "key": "model",

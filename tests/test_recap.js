@@ -43,6 +43,10 @@ test("pathOk keeps paths inside the journal", () => {
   assert.ok(!R.pathOk("/etc/passwd", ROOT))
   assert.ok(!R.pathOk(G + "a\nb.jpg", ROOT))
   assert.ok(!R.pathOk("", ROOT))
+  assert.strictEqual(R.frameFile(G + "1800000000/60.jpg"), "60.jpg")
+  assert.strictEqual(R.frameFile(G + "1800000000/../60.jpg"), "60.jpg")
+  assert.strictEqual(R.frameFile("/etc/passwd"), "")
+  assert.strictEqual(R.frameFile(G + "1800000000/evil.png"), "")
 })
 
 // --------------------------------------------------------------- shapes
@@ -62,6 +66,8 @@ test("cleanEpisode drops frames and audio from elsewhere", () => {
   assert.strictEqual(e.number, 1)
   assert.strictEqual(R.cleanEpisode(episode({ id: "../1" }), ROOT), null)
   assert.strictEqual(R.cleanEpisode(episode({ slug: "Bad Slug" }), ROOT), null)
+  assert.strictEqual(R.cleanEpisode(episode({ status: "review" }), ROOT).status, "review")
+  assert.strictEqual(R.cleanEpisode(episode({ status: "bogus" }), ROOT).status, "local")
 })
 
 test("story audio is allowed, other wav files are not", () => {
@@ -93,12 +99,14 @@ test("cleanPayload plays written episodes only", () => {
 
 test("cleanStatus", () => {
   const s = R.cleanStatus({ session: { slug: "hades-ab12cd", name: "Hades", recording: true, focused: true, frames: 3 },
-    writing: [["hades-ab12cd", "1800000000"], ["../x", "1"], "nope"], record: false, writer: "off" })
+    writing: [["hades-ab12cd", "1800000000"], ["../x", "1"], "nope"], record: false, writer: "claude" })
   assert.strictEqual(s.session.frames, 3)
   assert.deepStrictEqual(s.writing, [["hades-ab12cd", "1800000000"]])
   assert.strictEqual(s.record, false)
-  assert.strictEqual(s.writer, "off")
+  assert.strictEqual(s.writer, "claude")
   assert.strictEqual(R.cleanStatus(null).session, null)
+  assert.strictEqual(R.cleanStatus(null).writer, "off")
+  assert.strictEqual(R.cleanStatus({ writer: "bogus" }).writer, "off")
 })
 
 // ------------------------------------------------------------- captions
@@ -182,8 +190,8 @@ test("bar look", () => {
   assert.strictEqual(R.barLook(null).phase, "idle")
 })
 
-test("settings go to the bridge clamped, as one JSON argument", () => {
-  const s = JSON.parse(R.settingsArg({ interval: 1, model: "gpt", tone: "evil", voiceName: "../x", writer: "off", skip: "a\u0000b" }))
+test("settings go to the bridge clamped, local-only by default, as one JSON argument", () => {
+  const s = JSON.parse(R.settingsArg({ interval: 1, model: "gpt", tone: "evil", voiceName: "../x", writer: "bogus", skip: "a\u0000b" }))
   assert.strictEqual(s.interval, 20)
   assert.strictEqual(s.model, "sonnet")
   assert.strictEqual(s.tone, "dark")
@@ -191,6 +199,14 @@ test("settings go to the bridge clamped, as one JSON argument", () => {
   assert.strictEqual(s.writer, "off")
   assert.strictEqual(s.skip, "a b")
   assert.strictEqual(JSON.parse(R.settingsArg(undefined)).record, true)
+  assert.strictEqual(JSON.parse(R.settingsArg(undefined)).writer, "off")
+  assert.strictEqual(JSON.parse(R.settingsArg({ writer: "claude" })).writer, "claude")
+  assert.ok(R.metaLine(episode({ status: "review" })).includes("ready to review"))
+  assert.ok(R.metaLine(episode({ status: "local" })).includes("frames only"))
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"))
+  assert.strictEqual(manifest.barWidget.defaults.writer, "off")
+  const writerSchema = manifest.barWidget.schema.find(x => x.key === "writer")
+  assert.strictEqual(writerSchema.defaultValue, "off")
 })
 
 console.log(failed ? failed + " of " + ran + " failed" : ran + " passed")

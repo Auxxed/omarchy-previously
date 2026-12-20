@@ -139,7 +139,7 @@ Item {
     } else if (m.type === "episode") {
       var slug = String(m.slug || "")
       var id = String(m.id || "")
-      if (m.status === "done" || m.status === "local") fresh = fresh + 1
+      if (m.status === "done" || m.status === "local" || m.status === "review") fresh = fresh + 1
       libraryStamp = Date.now()
       episodeReady(slug, id, String(m.status || ""))
       if (m.status === "done" && effective().notify !== false) noticeFor(slug, id)
@@ -189,7 +189,7 @@ Item {
   property string slowWhat: ""
 
   function isSlow(args) {
-    return ["rewrite", "story", "narrate"].indexOf(args[0]) >= 0
+    return ["write", "rewrite", "story", "narrate"].indexOf(args[0]) >= 0
   }
 
   function run(args, cb) {

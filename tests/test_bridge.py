@@ -41,8 +41,10 @@ class FakeCtx(P.Ctx):
         self.root = root
         self.t = 1_800_000_000.0
         self.win = {"address": "0xabc", "pid": 4242, "class": "steam_app_42", "at": [0, 0], "size": [1920, 1080],
-                    "monitor": 0, "hidden": False}
+                    "monitor": 0, "workspace": {"id": 1}, "hidden": False, "fullscreen": 0}
         self.monitors = [{"id": 0, "name": "DP-3", "scale": 1.25}]
+        self.clients = None
+        self.layers = None
         self.is_locked = False
         self.sigs = []          # next magick signatures (bytes of 144), None = no magick
         self.calls = []
@@ -84,6 +86,10 @@ class FakeCtx(P.Ctx):
             return dict(self.win) if self.win else {}
         if what == "monitors":
             return self.monitors
+        if what == "clients":
+            return self.clients
+        if what == "layers":
+            return self.layers
         return None
 
     def find_claude(self):
@@ -193,10 +199,12 @@ class Pure(unittest.TestCase):
         self.assertEqual(s["model"], "sonnet")
         self.assertEqual(s["tone"], "dark")
         self.assertEqual(s["voiceName"], "en_US-ryan-high")
-        self.assertEqual(s["writer"], "claude")
+        self.assertEqual(s["writer"], "off")
         self.assertIs(s["record"], True)
         self.assertNotIn("\x00", s["skip"])
         self.assertEqual(P.clean_settings(None), P.clean_settings({}))
+        self.assertEqual(P.clean_settings({})["writer"], "off")
+        self.assertEqual(P.clean_settings({"writer": "claude"})["writer"], "claude")
         self.assertEqual(P.clean_settings({"interval": float("nan")})["interval"], 60)
 
     def test_slug_is_safe_and_stable(self):
@@ -242,9 +250,10 @@ class Pure(unittest.TestCase):
         self.assertNotIn("hero", ep)
         self.assertNotIn("kind", ep)
         self.assertNotIn("audio", ep)
-        self.assertEqual(ep["status"], "writing")
+        self.assertEqual(ep["status"], "local")
         self.assertEqual(ep["title"], "<b>T</b>")   # plain text: QML shows it as text
         self.assertEqual(ep["tags"], ["a", "<img src=x>"])
+        self.assertEqual(P.clean_episode({"id": "1800000000", "start": 1, "end": 2, "status": "review"})["status"], "review")
 
     def test_apply_written_maps_frames(self):
         frames = [{"file": "%d.jpg" % (i * 60), "at": i * 60} for i in range(1, 21)]
@@ -338,7 +347,52 @@ class Sessions(Base):
         self.assertEqual(eps, [])
         self.assertFalse(os.path.isdir(os.path.join(d.store.game_dir(slug), str(int(1_800_000_000)))))
 
-    def test_session_becomes_an_episode_after_grace(self):
+    def test_no_frames_when_occluded_by_floating_window_or_overlay(self):
+        d = self.daemon()
+        d.handle(snap(), self.ctx.t)
+        # Overlapping floating window on same workspace blocks capture.
+        self.ctx.clients = [
+            dict(self.ctx.win),
+            {"address": "0xdef", "mapped": True, "hidden": False, "visible": True,
+             "floating": True, "pinned": False, "workspace": {"id": 1}, "at": [100, 100], "size": [400, 300]},
+        ]
+        self.ctx.t += 60
+        frame, why = P.capture(self.ctx, d.store, d.session, self.ctx.t)
+        self.assertIsNone(frame)
+        self.assertEqual(why, "occluded")
+        # Floating window on a different workspace does not block capture.
+        self.ctx.clients[1]["workspace"] = {"id": 2}
+        self.ctx.t += 60
+        frame, why = P.capture(self.ctx, d.store, d.session, self.ctx.t)
+        self.assertIsNotNone(frame)
+        self.assertEqual(why, "kept")
+        # Pinned window overlapping even a fullscreen game blocks capture.
+        self.ctx.win["fullscreen"] = 1
+        self.ctx.clients[1]["pinned"] = True
+        self.ctx.t += 60
+        frame, why = P.capture(self.ctx, d.store, d.session, self.ctx.t)
+        self.assertIsNone(frame)
+        self.assertEqual(why, "occluded")
+        # Persistent shell chrome does not block capture; transient overlay does.
+        self.ctx.clients = [dict(self.ctx.win)]
+        self.ctx.layers = {"DP-3": {"levels": {
+            "2": [{"namespace": "omarchy-bar", "x": 0, "y": 0, "w": 1920, "h": 26, "alpha": 1}],
+            "3": [{"namespace": "omarchy-notifications", "x": 1400, "y": 0, "w": 520, "h": 1080, "alpha": 1}],
+        }}}
+        self.ctx.t += 60
+        frame, why = P.capture(self.ctx, d.store, d.session, self.ctx.t)
+        self.assertIsNotNone(frame)
+        self.assertEqual(why, "kept")
+        self.ctx.layers["DP-3"]["levels"]["3"].append(
+            {"namespace": "dunst", "x": 1400, "y": 20, "w": 400, "h": 120, "alpha": 1}
+        )
+        self.ctx.t += 60
+        frame, why = P.capture(self.ctx, d.store, d.session, self.ctx.t)
+        self.assertIsNone(frame)
+        self.assertEqual(why, "overlay")
+
+    def test_session_becomes_staged_local_episode_after_grace_without_auto_upload(self):
+        # Default settings: writer is off -> saved as local, nothing sent.
         d = self.daemon(minMinutes=8)
         d.handle(snap(), self.ctx.t)
         self.play(d, 12)
@@ -355,11 +409,28 @@ class Sessions(Base):
         slug = P.slug_for(GAME["key"])
         eps = d.store.episodes(slug)
         self.assertEqual(len(eps), 1)
-        self.assertEqual(eps[0]["status"], "writing")
+        self.assertEqual(eps[0]["status"], "local")
         self.assertGreater(eps[0]["played"], 13 * 60)
         self.assertEqual(eps[0]["number"], 1)
-        self.assertEqual(list(d.writing), [(slug, eps[0]["id"])])
+        self.assertEqual(d.writing, set())
+        self.assertEqual(self.ctx.claude_inputs, [])
+        self.assertLessEqual(len(eps[0]["frames"]), P.MAX_SEND)
+        folder = d.store.episode_dir(slug, eps[0]["id"])
+        self.assertEqual(sorted(os.listdir(folder)), sorted(f["file"] for f in eps[0]["frames"]))
         self.assertFalse(os.path.exists(d.session_path()))
+
+    def test_writer_claude_stages_for_review_and_never_auto_sends(self):
+        d = self.daemon(writer="claude", minMinutes=8)
+        slug, eps = self.session_of(d, minutes=15)
+        self.assertEqual(len(eps), 1)
+        self.assertEqual(eps[0]["status"], "review")
+        self.assertEqual(d.writing, set())
+        self.assertTrue(d.jobs.empty())
+        self.assertEqual(self.ctx.claude_inputs, [])
+        self.assertTrue(eps[0]["hero"])
+        self.assertLessEqual(len(eps[0]["frames"]), P.MAX_SEND)
+        folder = d.store.episode_dir(slug, eps[0]["id"])
+        self.assertEqual(sorted(os.listdir(folder)), sorted(f["file"] for f in eps[0]["frames"]))
 
     def test_writer_off_keeps_frames_only(self):
         d = self.daemon(writer="off")
@@ -445,7 +516,8 @@ class Sessions(Base):
 class Premieres(Base):
     def write(self, d, slug, ep):
         self.ctx.claude_out = answer()
-        return P.write_episode(self.ctx, d.store, d.settings, slug, ep["id"])
+        settings = dict(d.settings, writer="claude")
+        return P.write_episode(self.ctx, d.store, settings, slug, ep["id"], approved=True)
 
     def test_premiere_after_a_gap_only(self):
         d = self.daemon(gapHours=3)
@@ -491,14 +563,27 @@ class Premieres(Base):
 # ---------------------------------------------------------------- writing
 
 class Writing(Base):
+    def test_write_episode_requires_writer_enabled_and_approval(self):
+        d = self.daemon(writer="off")
+        slug, eps = self.session_of(d, minutes=10)
+        self.ctx.claude_out = answer()
+        with self.assertRaisesRegex(RuntimeError, "writer is off"):
+            P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"], approved=True)
+        with self.assertRaisesRegex(RuntimeError, "writer is off"):
+            P.claude_json(self.ctx, d.settings, "s", [], P.SCHEMA)
+        enabled = P.clean_settings({"writer": "claude"})
+        with self.assertRaisesRegex(RuntimeError, "Review and approve"):
+            P.write_episode(self.ctx, d.store, enabled, slug, eps[0]["id"], approved=False)
+        self.assertEqual(self.ctx.claude_inputs, [])
+
     def test_write_episode_keeps_shown_frames_and_voices_it(self):
-        d = self.daemon()
+        d = self.daemon(writer="claude")
         slug, eps = self.session_of(d, minutes=15)
         folder = d.store.episode_dir(slug, eps[0]["id"])
         before = len(os.listdir(folder))
         self.assertGreater(before, 6)
         self.ctx.claude_out = answer(title="T‮itle", heroFrame=2, keyFrames=[1, 2])
-        ep = P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"])
+        ep = P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"], approved=True)
         self.assertEqual(ep["status"], "done")
         self.assertEqual(ep["title"], "T itle")
         self.assertEqual(ep["audio"], "voice.wav")
@@ -517,59 +602,87 @@ class Writing(Base):
         self.assertLessEqual(kinds.count("image"), P.MAX_SEND)
 
     def test_previous_episodes_go_along_for_continuity(self):
-        d = self.daemon()
+        d = self.daemon(writer="claude")
         slug, eps = self.session_of(d, minutes=10)
         self.ctx.claude_out = answer(title="First Night")
-        P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"])
+        P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"], approved=True)
         self.ctx.t += 86400
         slug, eps = self.session_of(d, minutes=10)
         self.assertEqual(eps[-1]["number"], 2)
         self.ctx.claude_out = answer(title="Second Night")
-        P.write_episode(self.ctx, d.store, d.settings, slug, eps[-1]["id"])
+        P.write_episode(self.ctx, d.store, d.settings, slug, eps[-1]["id"], approved=True)
         msg = json.loads(self.ctx.claude_inputs[-1])
         self.assertIn('"First Night"', msg["message"]["content"][0]["text"])
 
-    def test_failures_are_recorded_and_retried_at_start(self):
-        d = self.daemon()
+    def test_recover_never_auto_queues_or_sends_outbound(self):
+        d = self.daemon(writer="off")
         slug, eps = self.session_of(d, minutes=10)
-        self.ctx.claude_out = {"__error__": "usage limit reached"}
-        d.writing.clear()
-        d.queue(slug, eps[0]["id"])
-        job = d.jobs.get_nowait()
-        d.jobs.put(job)
-        # Run the worker loop once, by hand.
-        slug_, id_ = d.jobs.get()
-        try:
-            P.write_episode(self.ctx, d.store, d.settings, slug_, id_)
-        except RuntimeError as e:
-            self.assertIn("usage limit", str(e))
-        d.store.update(slug, eps[0]["id"], lambda e: dict(e, status="failed", attempts=1, error="x"))
-        d2 = self.daemon()
-        d2.recover(self.ctx.t)
-        self.assertIn((slug, eps[0]["id"]), d2.writing)
-        d.store.update(slug, eps[0]["id"], lambda e: dict(e, attempts=P.MAX_ATTEMPTS))
-        d3 = self.daemon()
-        d3.recover(self.ctx.t)
-        self.assertNotIn((slug, eps[0]["id"]), d3.writing)
+        ep_id = eps[0]["id"]
+        # Simulate stale "writing" and "failed" states left on disk.
+        d.store.update(slug, ep_id, lambda e: dict(e, status="writing"))
+        d_off = self.daemon(writer="off")
+        d_off.recover(self.ctx.t)
+        self.assertEqual(d_off.writing, set())
+        self.assertTrue(d_off.jobs.empty())
+        self.assertEqual(d_off.store.episodes(slug)[0]["status"], "local")
+        # Even with writer=claude, recover never auto-sends stale writing or failed episodes.
+        d.store.update(slug, ep_id, lambda e: dict(e, status="writing"))
+        d_on = self.daemon(writer="claude")
+        d_on.recover(self.ctx.t)
+        self.assertEqual(d_on.writing, set())
+        self.assertTrue(d_on.jobs.empty())
+        self.assertEqual(d_on.store.episodes(slug)[0]["status"], "review")
+        d.store.update(slug, ep_id, lambda e: dict(e, status="failed", attempts=1, error="x"))
+        d_on2 = self.daemon(writer="claude")
+        d_on2.recover(self.ctx.t)
+        self.assertEqual(d_on2.writing, set())
+        self.assertTrue(d_on2.jobs.empty())
+        self.assertEqual(self.ctx.claude_inputs, [])
+
+    def test_queue_and_work_block_when_writer_off_or_unapproved(self):
+        d_off = self.daemon(writer="off")
+        slug, eps = self.session_of(d_off, minutes=10)
+        ep_id = eps[0]["id"]
+        self.assertFalse(d_off.queue(slug, ep_id, approved=True))
+        self.assertEqual(d_off.writing, set())
+        self.assertTrue(d_off.jobs.empty())
+        # Even if a job were injected directly into d_off.jobs, work() refuses and never invokes Claude.
+        d_off.jobs.put((slug, ep_id, True))
+        d_off.jobs.put(None)
+        d_off.work()
+        self.assertEqual(self.ctx.claude_inputs, [])
+        self.assertEqual(d_off.store.episodes(slug)[0]["status"], "failed")
+        self.assertIn("writer is off", d_off.store.episodes(slug)[0]["error"].lower())
+        # With writer=claude, unapproved jobs are also rejected by both queue() and work().
+        d_on = self.daemon(writer="claude")
+        self.assertFalse(d_on.queue(slug, ep_id, approved=False))
+        self.assertEqual(d_on.writing, set())
+        self.assertTrue(d_on.jobs.empty())
+        d_on.jobs.put((slug, ep_id, False))
+        d_on.jobs.put(None)
+        d_on.work()
+        self.assertEqual(self.ctx.claude_inputs, [])
+        self.assertIn("review and approve", d_on.store.episodes(slug)[0]["error"].lower())
 
     def test_claude_errors(self):
+        enabled = P.clean_settings({"writer": "claude", "model": "sonnet"})
         self.ctx.claude_out = TimeoutError()
         with self.assertRaises(RuntimeError):
-            P.claude_json(self.ctx, "sonnet", "s", [], P.SCHEMA)
+            P.claude_json(self.ctx, enabled, "s", [], P.SCHEMA)
         self.ctx.claude_out = {"__error__": "boom"}
         with self.assertRaisesRegex(RuntimeError, "boom"):
-            P.claude_json(self.ctx, "sonnet", "s", [], P.SCHEMA)
+            P.claude_json(self.ctx, enabled, "s", [], P.SCHEMA)
         self.ctx.claude_path = None
         self.ctx.find_claude = lambda: None
         with self.assertRaisesRegex(RuntimeError, "isn't installed"):
-            P.claude_json(self.ctx, "sonnet", "s", [], P.SCHEMA)
+            P.claude_json(self.ctx, enabled, "s", [], P.SCHEMA)
 
     def test_no_voice_is_fine(self):
         self.ctx.piper_ok = False
-        d = self.daemon()
+        d = self.daemon(writer="claude")
         slug, eps = self.session_of(d, minutes=10)
         self.ctx.claude_out = answer()
-        ep = P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"])
+        ep = P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"], approved=True)
         self.assertEqual(ep["status"], "done")
         self.assertNotIn("audio", ep)
 
@@ -580,12 +693,15 @@ class Writing(Base):
         self.assertFalse(os.path.exists(out + ".raw.wav"))
 
     def test_story_so_far(self):
-        d = self.daemon()
+        d = self.daemon(writer="claude")
         for title in ("One", "Two"):
             slug, eps = self.session_of(d, minutes=10)
             self.ctx.claude_out = answer(title=title)
-            P.write_episode(self.ctx, d.store, d.settings, slug, eps[-1]["id"])
+            P.write_episode(self.ctx, d.store, d.settings, slug, eps[-1]["id"], approved=True)
             self.ctx.t += 86400
+        # Blocked when writer is off.
+        with self.assertRaisesRegex(RuntimeError, "writer is off"):
+            P.write_story(self.ctx, d.store, P.clean_settings({"writer": "off"}), slug)
         self.ctx.claude_out = {"story": "It all went dark.", "standing": "At the gate.", "spoken": "The story so far..."}
         st = P.write_story(self.ctx, d.store, d.settings, slug)
         self.assertEqual(st["episodes"], 2)
@@ -610,10 +726,10 @@ class Commands(Base):
         return rc, json.loads(out.getvalue())
 
     def test_list_game_forget(self):
-        d = self.daemon()
+        d = self.daemon(writer="claude")
         slug, eps = self.session_of(d, minutes=10)
         self.ctx.claude_out = answer()
-        P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"])
+        P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"], approved=True)
         rc, lib = self.cmd("list")
         self.assertEqual(rc, 0)
         self.assertEqual(lib["games"][0]["name"], "Phantom Blade")
@@ -630,9 +746,79 @@ class Commands(Base):
         rc, _ = self.cmd("forget", slug)
         self.assertFalse(os.path.exists(d.store.game_dir(slug)))
 
+    def test_drop_frame_and_approved_subset_send(self):
+        d = self.daemon(writer="claude")
+        slug, eps = self.session_of(d, minutes=10)
+        ep = eps[0]
+        ep_id = ep["id"]
+        frames_before = [f["file"] for f in ep["frames"]]
+        self.assertGreaterEqual(len(frames_before), 4)
+        # Drop the last (hero) frame locally before sending.
+        dropped = frames_before[-1]
+        rc, res = self.cmd("drop-frame", slug, ep_id, dropped)
+        self.assertEqual(rc, 0)
+        self.assertTrue(res["ok"])
+        self.assertFalse(os.path.exists(d.store.frame_path(slug, ep_id, dropped)))
+        remaining = [f["file"] for f in d.store.episodes(slug)[0]["frames"]]
+        self.assertNotIn(dropped, remaining)
+        self.assertEqual(d.store.episodes(slug)[0]["hero"], remaining[-1])
+        # Send only a 2-frame reviewed subset with explicit approval.
+        chosen = remaining[:2]
+        self.ctx.claude_out = answer(heroFrame=1, keyFrames=[1, 2])
+        rc, res = self.cmd("write", slug, ep_id, "--approve", "--frames", ",".join(chosen),
+                           "--settings", json.dumps({"writer": "claude"}))
+        self.assertEqual(rc, 0)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["episode"]["status"], "done")
+        msg = json.loads(self.ctx.claude_inputs[-1])
+        self.assertEqual([c["type"] for c in msg["message"]["content"]].count("image"), 2)
+
+    def test_cli_outbound_commands_blocked_when_writer_off_or_unapproved(self):
+        d = self.daemon(writer="claude")
+        slug, eps = self.session_of(d, minutes=10)
+        ep_id = eps[0]["id"]
+        self.ctx.claude_out = answer()
+        # Default settings (omitted --settings -> writer=off) block write, rewrite, story.
+        for argv in (
+            ["write", slug, ep_id, "--approve"],
+            ["rewrite", slug, ep_id, "--approve"],
+            ["write", slug, ep_id, "--approve", "--settings", json.dumps({"writer": "off"})],
+            ["rewrite", slug, ep_id, "--approve", "--settings", json.dumps({"writer": "off"})],
+            ["story", slug],
+            ["story", slug, "--settings", json.dumps({"writer": "off"})],
+        ):
+            rc, out = self.cmd(*argv)
+            self.assertEqual(rc, 1, argv)
+            self.assertFalse(out["ok"], argv)
+            self.assertIn("writer is off", out["error"].lower())
+        # Episode status was not mutated to "writing".
+        self.assertEqual(d.store.episodes(slug)[0]["status"], "review")
+        # Even with writer=claude, missing --approve blocks write & rewrite.
+        for argv in (
+            ["write", slug, ep_id, "--settings", json.dumps({"writer": "claude"})],
+            ["rewrite", slug, ep_id, "--settings", json.dumps({"writer": "claude"})],
+        ):
+            rc, out = self.cmd(*argv)
+            self.assertEqual(rc, 1, argv)
+            self.assertFalse(out["ok"], argv)
+            self.assertIn("review and approve", out["error"].lower())
+        self.assertEqual(d.store.episodes(slug)[0]["status"], "review")
+        self.assertEqual(self.ctx.claude_inputs, [])
+        # On Claude error during approved write, episode is marked failed (never stuck in writing).
+        self.ctx.claude_out = {"__error__": "rate limit"}
+        rc, out = self.cmd("write", slug, ep_id, "--approve", "--settings", json.dumps({"writer": "claude"}))
+        self.assertEqual(rc, 1)
+        self.assertFalse(out["ok"])
+        self.assertEqual(d.store.episodes(slug)[0]["status"], "failed")
+        self.assertIn("rate limit", d.store.episodes(slug)[0]["error"])
+
     def test_bad_names_are_refused(self):
         for argv in (["game", "../../x"], ["forget", "../.."], ["forget", "ok-slug", "../1"],
-                     ["rewrite", "a", "b"], ["narrate", "x/y", "1"], ["nope"]):
+                     ["drop-frame", "ok-slug", "1800000000", "../1.jpg"],
+                     ["rewrite", "a", "b", "--approve", "--settings", json.dumps({"writer": "claude"})],
+                     ["write", "ok-slug", "1800000000", "--approve", "--frames", "../1.jpg",
+                      "--settings", json.dumps({"writer": "claude"})],
+                     ["narrate", "x/y", "1"], ["nope"]):
             rc, out = self.cmd(*argv)
             self.assertEqual(rc, 1, argv)
             self.assertFalse(out["ok"])
