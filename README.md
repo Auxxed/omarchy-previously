@@ -73,12 +73,22 @@ minutes are thrown away.
 - The Game Mode plugin (`auxxed.gamemode`), optional, for better game
   detection and cover art
 
-## Install
+## Install & Remove
 
-Put this folder at `~/.config/omarchy/plugins/auxxed.previously`, then:
+```bash
+omarchy plugin add https://github.com/Auxxed/omarchy-previously --enable
+```
+
+Or put this folder at `~/.config/omarchy/plugins/auxxed.previously`, then:
 
 ```bash
 omarchy bar put auxxed.previously --section left
+```
+
+To remove the plugin:
+
+```bash
+omarchy plugin remove auxxed.previously
 ```
 
 ## Settings
