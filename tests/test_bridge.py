@@ -562,7 +562,54 @@ class Premieres(Base):
 
 # ---------------------------------------------------------------- writing
 
+class Lock(unittest.TestCase):
+    """Omarchy locks inside the shell: there is no hyprlock process to find."""
+
+    def ctx(self, shell="false", blockers=("WINDOWED", "CANDIDATE"), hyprlock=False):
+        class Desk(P.Ctx):
+            def hypr_json(self, what):
+                return [{"id": 0, "solitaryBlockedBy": list(blockers)}] if what == "monitors" else None
+
+            def run(self, argv, **kw):
+                if os.path.basename(argv[0]) == "omarchy-shell" and argv[1:] == ["lock", "isLocked"]:
+                    return Proc(0, shell + "\n") if shell is not None else None
+                if argv[0] == "pgrep":
+                    return Proc(0, "77\n") if hyprlock else Proc(1)
+                return Proc(127)
+        return Desk({})
+
+    def test_the_shell_lock_counts(self):
+        self.assertTrue(self.ctx(shell="true").locked())
+        self.assertTrue(self.ctx(shell=None, blockers=["LOCK"]).locked())
+        self.assertTrue(self.ctx(hyprlock=True).locked())
+        self.assertFalse(self.ctx().locked())
+        self.assertFalse(self.ctx(shell=None).locked())
+
+
 class Writing(Base):
+    def test_a_failed_rewrite_keeps_the_episode_that_was_there(self):
+        d = self.daemon(writer="claude")
+        slug, eps = self.session_of(d, minutes=10)
+        self.ctx.claude_out = answer(title="Kept")
+        written = P.write_episode(self.ctx, d.store, d.settings, slug, eps[0]["id"], approved=True)
+        self.ctx.claude_out = {"__error__": "You've hit your 5-hour limit"}
+        out = io.StringIO()
+        rc = P.main(["rewrite", slug, written["id"], "--approve", "--settings", json.dumps({"writer": "claude"})],
+                    self.ctx, out)
+        self.assertEqual(rc, 1)
+        self.assertIn("5-hour limit", json.loads(out.getvalue())["error"])
+        ep = d.store.episodes(slug)[0]
+        self.assertEqual((ep["status"], ep["title"], ep["audio"]), ("done", "Kept", "voice.wav"))
+        # Cut off mid-rewrite (a shell reload): still the written episode.
+        d.store.update(slug, ep["id"], lambda e: dict(e, status="writing"))
+        self.daemon(writer="claude").recover(self.ctx.t)
+        self.assertEqual(d.store.episodes(slug)[0]["status"], "done")
+        # The daemon's own worker leaves it alone as well.
+        d.jobs.put((slug, ep["id"], True))
+        d.jobs.put(None)
+        d.work()
+        self.assertEqual(d.store.episodes(slug)[0]["status"], "done")
+
     def test_write_episode_requires_writer_enabled_and_approval(self):
         d = self.daemon(writer="off")
         slug, eps = self.session_of(d, minutes=10)

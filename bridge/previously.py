@@ -76,7 +76,6 @@ FIRST_FRAME = 40          # seconds of focus before the first frame
 MAX_FRAMES = 120          # frames held for one session; older ones thin out
 MAX_SEND = 10             # frames shown to Claude
 KEEP = 8                  # frames kept per written episode
-MAX_ATTEMPTS = 3
 CLAUDE_TIMEOUT = 300
 RUN_TIMEOUT = 10
 DARK = 10                 # mean grey (0-255) below which a frame is a loading screen
@@ -309,6 +308,15 @@ class Ctx:
             return None
 
     def locked(self):
+        """Omarchy's lock lives in the shell, so there is no locker process to
+        look for: ask the shell, and Hyprland (a lock whose owner died stays)."""
+        mons = self.hypr_json("monitors")
+        if isinstance(mons, list) and any(isinstance(m, dict) and "LOCK" in (m.get("solitaryBlockedBy") or [])
+                                          for m in mons):
+            return True
+        p = self.run(["omarchy-shell", "lock", "isLocked"], timeout=3)
+        if p and p.returncode == 0 and p.stdout.strip() == "true":
+            return True
         p = self.run(["pgrep", "-x", "hyprlock"], timeout=2)
         return bool(p and p.returncode == 0 and p.stdout.strip())
 
@@ -871,6 +879,14 @@ def drop_frame(store, slug, ep_id, frame_file):
     return updated
 
 
+def write_failed(ep, msg):
+    """What a failed write leaves behind. An episode that was written before is
+    still that episode; only one that never was is marked failed."""
+    if ep.get("writtenAt"):
+        return dict(ep, status="done")
+    return dict(ep, status="failed", attempts=ep.get("attempts", 0) + 1, error=msg)
+
+
 def write_episode(ctx, store, settings, slug, ep_id, tone=None, approved=False, frame_files=None):
     """Ask Claude for one episode after explicit user review/approval, keep
     the frames it shows, render the narration. Returns the episode."""
@@ -1350,7 +1366,8 @@ class Daemon:
         for slug in self.store.slugs():
             for e in self.store.episodes(slug):
                 if e["status"] == "writing":
-                    self.store.update(slug, e["id"], lambda ep, st=fallback: dict(ep, status=st))
+                    st = "done" if e.get("writtenAt") else fallback
+                    self.store.update(slug, e["id"], lambda ep, st=st: dict(ep, status=st))
 
     # -- snapshots
 
@@ -1525,14 +1542,8 @@ class Daemon:
                 status = "done"
             except (RuntimeError, OSError, ValueError) as e:
                 msg = clean(str(e), 200)
-
-                def failed(ep):
-                    ep["status"] = "failed"
-                    ep["attempts"] = ep.get("attempts", 0) + 1
-                    ep["error"] = msg
-                    return ep
                 try:
-                    self.store.update(slug, ep_id, failed)
+                    self.store.update(slug, ep_id, lambda ep: write_failed(ep, msg))
                 except (OSError, ValueError):
                     pass
             finally:
@@ -1712,7 +1723,7 @@ def main(argv, ctx=None, out=None):
                                    approved=True, frame_files=frame_files)
             except (RuntimeError, ValueError, OSError) as e:
                 msg = clean(str(e), 200)
-                store.update(slug, ep_id, lambda ep_: dict(ep_, status="failed", attempts=ep_.get("attempts", 0) + 1, error=msg))
+                store.update(slug, ep_id, lambda ep_: write_failed(ep_, msg))
                 raise
             result = {"ok": True, "episode": episode_view(store, slug, ep)}
         elif cmd == "narrate" and len(pos) == 2:
