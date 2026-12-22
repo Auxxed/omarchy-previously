@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "auxxed.previously",
   "name": "Previously On",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Auxxed",
   "license": "MIT",
   "description": "\"Previously on…\" for your games. While you play, it keeps a small frame of the game's window every minute in a local journal. Local-only by default; optionally enable Claude to review your captured frames, remove any you don't want to share, and send them to write a narrated episode recap that plays when you return after a while away.",

@@ -545,8 +545,9 @@ Panel {
                     }
                     Label {
                       width: parent.width
-                      text: strings.tn("game.episodes", gameRow.modelData.episodes).arg(gameRow.modelData.episodes)
-                        + " · " + R.ago(gameRow.modelData.last, root.tickNow)
+                      // When it was played first: the end is what a narrow list cuts off.
+                      text: R.ago(gameRow.modelData.last, root.tickNow) + " · "
+                        + strings.tn("game.episodes", gameRow.modelData.episodes).arg(gameRow.modelData.episodes)
                       color: root.faint
                       font.pixelSize: Style.font.caption
                       elide: Text.ElideRight
